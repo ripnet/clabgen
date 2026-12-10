@@ -1,0 +1,135 @@
+package fileserver
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"time"
+
+	"github.com/ripnet/clabgen/internal/ipstack"
+)
+
+type connKey struct{}
+
+// serveHTTP answers GET and HEAD on l until it closes.
+func (s *server) serveHTTP(l net.Listener) {
+	hs := &http.Server{
+		Handler:           http.HandlerFunc(s.handleHTTP),
+		ReadHeaderTimeout: 30 * time.Second,
+		ConnContext:       func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) },
+		ConnState: func(c net.Conn, st http.ConnState) {
+			switch st {
+			case http.StateNew:
+				if !s.track(c) {
+					c.Close()
+				}
+			case http.StateClosed, http.StateHijacked:
+				s.untrack(c)
+			}
+		},
+		ErrorLog: nil,
+	}
+	go func() {
+		<-s.stop
+		hs.Close()
+	}()
+	hs.Serve(l)
+}
+
+func (s *server) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	conn, _ := r.Context().Value(connKey{}).(net.Conn)
+	var remote, local netip.AddrPort
+	if conn != nil {
+		remote, local = ipstack.AddrPortOf(conn.RemoteAddr()), ipstack.AddrPortOf(conn.LocalAddr())
+	}
+	c := s.clientOf("http", remote, local)
+	start := time.Now()
+	t := Transfer{Time: start, Protocol: "http", Client: c.addr.String(), Path: cleanPath(r.URL.Path)}
+	if c.leased {
+		t.ClientID = c.lease.ClientID
+	}
+	done := func(code int, result string) {
+		t.Code, t.Result = code, result
+		t.DurationMS = float64(time.Since(start).Microseconds()) / 1000
+		s.record(t)
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "read only", http.StatusMethodNotAllowed)
+		done(http.StatusMethodNotAllowed, "method "+r.Method)
+		return
+	}
+	if s.paused() {
+		http.Error(w, "paused", http.StatusServiceUnavailable)
+		done(http.StatusServiceUnavailable, "paused")
+		return
+	}
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	it, err := s.resolve(&cfg, c, r.URL.Path, 0)
+	if err != nil {
+		code := http.StatusNotFound
+		if !errors.Is(err, errNotFound) {
+			code = http.StatusInternalServerError
+			t.Error = err.Error()
+		}
+		http.Error(w, http.StatusText(code), code)
+		done(code, "not found")
+		if code != http.StatusNotFound {
+			t.Result = "error"
+		}
+		return
+	}
+	t.Size = it.size
+	if !s.wait(it.faults) {
+		return
+	}
+	if fail := s.failure(c, it); fail != "" {
+		t.Fault = faultNote(it.faults, fail)
+		code := map[string]int{"not-found": http.StatusNotFound, "error": http.StatusInternalServerError, "unavailable": http.StatusServiceUnavailable}[fail]
+		if fail == "drop" {
+			if hj, ok := w.(http.Hijacker); ok {
+				if hc, _, err := hj.Hijack(); err == nil {
+					hc.Close()
+				}
+			}
+			done(0, "dropped")
+			return
+		}
+		http.Error(w, http.StatusText(code), code)
+		done(code, fail)
+		return
+	}
+	t.Fault = faultNote(it.faults, "")
+	w.Header().Set("Content-Length", strconv.FormatInt(it.size, 10))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		done(http.StatusOK, "ok")
+		return
+	}
+	n, err := s.send(w, it)
+	t.Bytes = n
+	switch {
+	case err != nil:
+		t.Error = err.Error()
+		done(http.StatusOK, "aborted")
+	case n < it.size:
+		// Truncated: close so the client sees a short body.
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		if hj, ok := w.(http.Hijacker); ok {
+			if hc, _, err := hj.Hijack(); err == nil {
+				hc.Close()
+			}
+		}
+		done(http.StatusOK, "truncated")
+	default:
+		done(http.StatusOK, "ok")
+	}
+}

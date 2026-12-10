@@ -41,6 +41,9 @@ const (
 	OptT2          uint8 = 59
 	OptVendorClass uint8 = 60
 	OptClientID    uint8 = 61
+	OptTFTPServer  uint8 = 66 // TFTP server name (RFC 2132 9.4): with 67, where a booting client fetches its file
+	OptBootFile    uint8 = 67 // boot file name (RFC 2132 9.5): a path, or a URL for ZTP
+	OptUserClass   uint8 = 77 // user class (RFC 3004)
 	OptRelayInfo   uint8 = 82 // relay agent information (RFC 3046)
 	OptRapidCommit uint8 = 80
 	OptSubnetSel   uint8 = 118 // subnet selection (RFC 3011)

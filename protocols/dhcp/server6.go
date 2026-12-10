@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ripnet/clabgen/internal/leasebook"
 	"github.com/ripnet/clabgen/internal/pkt"
 	"github.com/ripnet/clabgen/internal/protocol"
 )
@@ -32,6 +33,7 @@ type Pool6 struct {
 	Domains   []string     `json:"domains,omitempty" jsonschema:"description=Domain search list (option 24)"`
 	Preferred uint32       `json:"preferred,omitempty" jsonschema:"description=Preferred lifetime in seconds for this pool (default: the server-wide preferred)"`
 	Valid     uint32       `json:"valid,omitempty" jsonschema:"description=Valid lifetime in seconds for this pool (default: the server-wide valid)"`
+	BootFile  string       `json:"boot_file_url,omitempty" jsonschema_description:"Boot or provisioning file URL (option 59), e.g. http://[2001:db8::1]/ztp/provision.txt" jsonschema_extras:"x-group=Provisioning"`
 	Options   []RawOption6 `json:"options,omitempty" jsonschema:"description=More options to give this pool's clients"`
 }
 
@@ -45,6 +47,9 @@ type ServerConfig6 struct {
 	RapidCommit bool    `json:"rapid_commit" jsonschema_description:"Answer a Solicit that asks for rapid commit with a Reply"`
 	Preference  uint8   `json:"preference,omitempty" jsonschema:"description=Server preference in Advertise messages (255: clients take it at once)"`
 	DUID        string  `json:"duid,omitempty" jsonschema_description:"Server DUID in hex (0x…). Default: a DUID-LL from the device's MAC"`
+
+	RouterAdvertisements bool   `json:"router_advertisements,omitempty" jsonschema_description:"Send router advertisements on the server's link (M and O flags, the pools' links on-link): clients that take their default route only from them (SR OS zero touch provisioning) need them" jsonschema_extras:"x-group=Router advertisements"`
+	RouterLifetime       uint16 `json:"router_lifetime,omitempty" jsonschema:"description=Router lifetime in seconds advertised (0: not a default router)" jsonschema_extras:"x-group=Router advertisements,x-show-if=router_advertisements=true"`
 }
 
 type pool6 struct {
@@ -128,6 +133,9 @@ func parsePools6(c *ServerConfig6) ([]*pool6, error) {
 			if err != nil || o.Code == 0 {
 				return nil, fmt.Errorf("pool %s: option %d: bad code or value", pc.Link, o.Code)
 			}
+			if o.Code == Opt6BootFileURL && pc.BootFile != "" {
+				return nil, fmt.Errorf("pool %s: option 59 is set twice (boot_file_url and options)", pc.Link)
+			}
 			p.extra = append(p.extra, Option6{o.Code, v})
 		}
 		for _, q := range out {
@@ -162,7 +170,9 @@ func (server6Type) Name() string { return TypeServer6 }
 func (server6Type) Description() string {
 	return "DHCPv6 server: addresses and delegated prefixes from a pool per client link, to clients on its link or behind relays"
 }
-func (server6Type) NewConfig() any             { return &ServerConfig6{Preferred: 3600, Valid: 7200} }
+func (server6Type) NewConfig() any {
+	return &ServerConfig6{Preferred: 3600, Valid: 7200, RouterLifetime: 1800}
+}
 func (server6Type) EtherTypes() []uint16       { return []uint16{pkt.EtherTypeIPv6} }
 func (server6Type) Actions() []protocol.Action { return serverActions("bindings") }
 
@@ -177,6 +187,19 @@ type binding6 struct {
 	preferredAt time.Time
 	expires     time.Time
 	relays      []Relay6Hop
+}
+
+// clientInfo6 is what a client said about itself.
+type clientInfo6 struct {
+	id        string // DUID as text
+	vendor    string // option 16
+	user      string // option 15
+	requested string // option 6
+}
+
+func infoOf6(m *Msg6) clientInfo6 {
+	return clientInfo6{id: DUIDText(m.Get(Opt6ClientID)), vendor: VendorClass6Text(m.Get(Opt6VendorClass)),
+		user: UserClass6Text(m.Get(Opt6UserClass)), requested: ParamListText(m.Get(Opt6ORO), true)}
 }
 
 func (b *binding6) active(now time.Time) bool {
@@ -234,6 +257,7 @@ type server6 struct {
 	cfg      ServerConfig6
 	pools    []*pool6
 	bindings map[netip.Prefix]*binding6
+	clients  map[string]clientInfo6 // by DUID
 }
 
 func (server6Type) Start(env protocol.Env, c any) (protocol.Session, error) {
@@ -245,15 +269,44 @@ func (server6Type) Start(env protocol.Env, c any) (protocol.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server6{worker: newWorker(env), env: env, duid: DUIDLL(env.Device().MAC()), cfg: cfg, pools: pools, bindings: map[netip.Prefix]*binding6{}}
+	s := &server6{worker: newWorker(env), env: env, duid: DUIDLL(env.Device().MAC()), cfg: cfg, pools: pools, bindings: map[netip.Prefix]*binding6{},
+		clients: map[string]clientInfo6{}}
 	if cfg.DUID != "" {
 		s.duid, _ = parseValue(cfg.DUID)
 	}
+	s.onStop(leasebook.Register(env.IP(), s.lookup))
 	go s.run(s.handle)
+	go s.raLoop()
 	return s, nil
 }
 
+// lookup says who holds address a (for leasebook).
+func (s *server6) lookup(a netip.Addr) (leasebook.Client, bool) {
+	if !a.Is6() {
+		return leasebook.Client{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.bindings[netip.PrefixFrom(a, 128)]
+	if b == nil || b.kind != Opt6IANA {
+		return leasebook.Client{}, false
+	}
+	who := s.clients[b.duid]
+	id := who.id
+	if id == "" {
+		id = DUIDText([]byte(b.duid))
+	}
+	c := leasebook.Client{Address: a, ClientID: id, VendorClass: who.vendor, UserClass: who.user, Server: s.env.InstanceName()}
+	if d := []byte(b.duid); len(d) == 10 && d[1] == 3 || len(d) == 14 && d[1] == 1 {
+		c.MAC = pkt.MAC(d[len(d)-6:]).String()
+	}
+	return c, true
+}
+
 func (s *server6) HandleRx(f *pkt.Frame) {
+	if s.rxRS(f) {
+		return
+	}
 	src, dst, b, ok := udpOf(f, Port6Server)
 	if !ok || dst != AllServers && !ours(s.env.IP(), dst) {
 		return
@@ -269,7 +322,13 @@ func (s *server6) Reconfigure(c any) bool {
 		return false
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		ra := s.cfg.RouterAdvertisements
+		s.mu.Unlock()
+		if ra {
+			go s.sendRA(netip.MustParseAddr("ff02::1"), pkt.MAC{})
+		}
+	}()
 	s.cfg, s.pools = cfg, pools
 	for k, b := range s.bindings {
 		b.pool = nil
@@ -382,6 +441,9 @@ func (s *server6) answer(m *Msg6, pool *pool6, relays []*Relay6, now time.Time) 
 	reply := &Msg6{Type: MsgReply, XID: m.XID}
 	if duid != "" {
 		reply.Add(Opt6ClientID, []byte(duid))
+		if m.Type == MsgSolicit || m.Type == MsgRequest6 || m.Type == MsgRenew || m.Type == MsgRebind || m.Type == MsgInfoRequest {
+			s.clients[duid] = infoOf6(m)
+		}
 	}
 	reply.Add(Opt6ServerID, s.duid)
 	hops := hopsOf(relays)
@@ -459,6 +521,9 @@ func (s *server6) addOptions(r *Msg6, pool *pool6) {
 	}
 	if len(pool.domains) > 0 {
 		r.Add(Opt6DomainList, pool.domains)
+	}
+	if pool.cfg.BootFile != "" {
+		r.Add(Opt6BootFileURL, []byte(pool.cfg.BootFile))
 	}
 	r.Options = append(r.Options, pool.extra...)
 }
@@ -643,6 +708,7 @@ func (s *server6) Action(_ context.Context, name string, args any) (any, error) 
 	}, func() {
 		s.mu.Lock()
 		s.bindings = map[netip.Prefix]*binding6{}
+		s.clients = map[string]clientInfo6{}
 		s.mu.Unlock()
 	})
 	if err != nil {
@@ -667,6 +733,10 @@ type Binding6Status struct {
 	State       string      `json:"state"`
 	DUID        string      `json:"duid"`
 	IAID        uint32      `json:"iaid"`
+	Identity    string      `json:"identity,omitempty"` // the DUID as text (a serial number)
+	Vendor      string      `json:"vendor_class,omitempty"`
+	User        string      `json:"user_class,omitempty"`
+	Requested   string      `json:"requested,omitempty"` // the options it asked for
 	PreferredIn float64     `json:"preferred_in_s"`
 	ValidIn     float64     `json:"valid_in_s"`
 	Relays      []Relay6Hop `json:"relays,omitempty"`
@@ -711,7 +781,9 @@ func (s *server6) status(withBindings bool) ServerStatus6 {
 		return st
 	}
 	for _, b := range s.bindings {
+		who := s.clients[b.duid]
 		bs := Binding6Status{Prefix: b.prefix.String(), Kind: "address", State: b.state, DUID: shortDUID(b.duid), IAID: b.iaid,
+			Identity: who.id, Vendor: who.vendor, User: who.user, Requested: who.requested,
 			PreferredIn: max(0, secs(b.preferredAt.Sub(now))), ValidIn: max(0, secs(b.expires.Sub(now))), Relays: b.relays}
 		if b.kind == Opt6IAPD {
 			bs.Kind = "prefix"

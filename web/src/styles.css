@@ -468,6 +468,8 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .show-all { align-self: flex-start; }
 .check-list { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 4px 0; }
 .field.wide { grid-column: span 2; }
+.field.full { grid-column: 1 / -1; }
+.input.textarea { resize: vertical; min-height: 7em; white-space: pre; overflow-wrap: normal; overflow-x: auto; tab-size: 4; }
 @media (max-width: 640px) { .field.wide { grid-column: auto; } }
 .sectioned { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; }
 .section-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }

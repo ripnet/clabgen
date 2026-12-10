@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ripnet/clabgen/internal/leasebook"
 	"github.com/ripnet/clabgen/internal/pkt"
 	"github.com/ripnet/clabgen/internal/protocol"
 )
@@ -29,6 +30,8 @@ type Pool4 struct {
 	DNS       []string    `json:"dns,omitempty" jsonschema:"description=DNS servers (option 6)"`
 	Domain    string      `json:"domain,omitempty" jsonschema:"description=Domain name (option 15)"`
 	LeaseTime uint32      `json:"lease_time,omitempty" jsonschema:"description=Lease time in seconds for this pool (default: the server-wide lease time)"`
+	BootFile  string      `json:"boot_file,omitempty" jsonschema_description:"Boot or provisioning file (option 67): for zero touch provisioning a full URL, e.g. http://192.0.2.1/ztp/provision.txt. SR OS puts option 66 in front of it, so set 66 only when it holds the start of the URL" jsonschema_extras:"x-group=Provisioning"`
+	NTP       []string    `json:"ntp,omitempty" jsonschema:"description=NTP servers (option 42)" jsonschema_extras:"x-group=Provisioning"`
 	Options   []RawOption `json:"options,omitempty" jsonschema:"description=More options to give this pool's clients"`
 }
 
@@ -48,6 +51,7 @@ type pool4 struct {
 	start, end netip.Addr
 	router     netip.Addr
 	dns        []netip.Addr
+	ntp        []netip.Addr
 	extra      []Option4
 	lease      uint32
 }
@@ -95,10 +99,20 @@ func parsePools4(c *ServerConfig4) ([]*pool4, error) {
 			}
 			p.dns = append(p.dns, a)
 		}
+		for _, d := range pc.NTP {
+			a, err := netip.ParseAddr(d)
+			if err != nil || !a.Is4() {
+				return nil, fmt.Errorf("pool %s: ntp %q is not an IPv4 address", pc.Subnet, d)
+			}
+			p.ntp = append(p.ntp, a)
+		}
 		for _, o := range pc.Options {
 			v, err := parseValue(o.Value)
 			if err != nil || o.Code == 0 || o.Code == 255 {
 				return nil, fmt.Errorf("pool %s: option %d: bad code or value", pc.Subnet, o.Code)
+			}
+			if o.Code == OptBootFile && pc.BootFile != "" || o.Code == 42 && len(pc.NTP) > 0 {
+				return nil, fmt.Errorf("pool %s: option %d is set twice (its field and options)", pc.Subnet, o.Code)
 			}
 			p.extra = append(p.extra, Option4{o.Code, v})
 		}
@@ -149,6 +163,20 @@ type lease4s struct {
 	state    string // offered, bound, released, declined
 	expires  time.Time
 	relay    *relay4
+	who      clientInfo4
+}
+
+// clientInfo4 is what a client said about itself.
+type clientInfo4 struct {
+	id        string // client ID as text
+	vendor    string // option 60
+	user      string // option 77
+	requested string // option 55
+}
+
+func infoOf4(m *Msg4) clientInfo4 {
+	return clientInfo4{id: ClientIDText(m.Get(OptClientID)), vendor: optText(m.Get(OptVendorClass)),
+		user: UserClassText(m.Get(OptUserClass)), requested: ParamListText(m.Get(OptParamList), false)}
 }
 
 func (l *lease4s) active(now time.Time) bool {
@@ -189,8 +217,26 @@ func (server4Type) Start(env protocol.Env, c any) (protocol.Session, error) {
 		return nil, err
 	}
 	s := &server4{worker: newWorker(env), env: env, cfg: cfg, pools: pools, leases: map[netip.Addr]*lease4s{}}
+	s.onStop(leasebook.Register(env.IP(), s.lookup))
 	go s.run(s.handle)
 	return s, nil
+}
+
+// lookup says who holds a (for leasebook): the client its last lease went
+// to, released or not, so a client that let go is still known.
+func (s *server4) lookup(a netip.Addr) (leasebook.Client, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.leases[a]
+	if l == nil {
+		return leasebook.Client{}, false
+	}
+	id := l.who.id
+	if id == "" {
+		id = l.mac.String()
+	}
+	return leasebook.Client{Address: a, ClientID: id, MAC: l.mac.String(), Hostname: l.hostname,
+		VendorClass: l.who.vendor, UserClass: l.who.user, Server: s.env.InstanceName()}, true
 }
 
 func (s *server4) HandleRx(f *pkt.Frame) {
@@ -349,7 +395,7 @@ func (s *server4) answer(m *Msg4, t uint8, pool *pool4, rel *relay4, now time.Ti
 			r.Add(OptRapidCommit, nil)
 			return r
 		}
-		s.leases[a] = &lease4s{addr: a, pool: pool, client: key, mac: m.CHAddr, state: stOffered, expires: now.Add(offerHold), relay: rel}
+		s.leases[a] = &lease4s{addr: a, pool: pool, client: key, mac: m.CHAddr, state: stOffered, expires: now.Add(offerHold), relay: rel, who: infoOf4(m)}
 		return s.reply(m, MsgOffer, a, pool, sid)
 	case MsgRequest:
 		sel := m.Addr(OptServerID)
@@ -464,7 +510,7 @@ func (s *server4) bind(a netip.Addr, pool *pool4, key string, m *Msg4, rel *rela
 		rel = l.relay // a renewal unicast straight to us: keep how it first came
 	}
 	l = &lease4s{addr: a, pool: pool, client: key, mac: m.CHAddr, hostname: string(m.Get(OptHostname)), state: stBound,
-		expires: now.Add(time.Duration(pool.lease) * time.Second), relay: rel}
+		expires: now.Add(time.Duration(pool.lease) * time.Second), relay: rel, who: infoOf4(m)}
 	s.leases[a] = l
 	if fresh {
 		via := ""
@@ -512,6 +558,16 @@ func (s *server4) reply(m *Msg4, t uint8, a netip.Addr, pool *pool4, sid netip.A
 	}
 	if pool.cfg.Domain != "" {
 		r.Add(OptDomainName, []byte(pool.cfg.Domain))
+	}
+	if len(pool.ntp) > 0 {
+		var b []byte
+		for _, d := range pool.ntp {
+			b = append(b, d.AsSlice()...)
+		}
+		r.Add(42, b)
+	}
+	if pool.cfg.BootFile != "" {
+		r.Add(OptBootFile, []byte(pool.cfg.BootFile))
 	}
 	r.Options = append(r.Options, pool.extra...)
 	if ri := m.Get(OptRelayInfo); ri != nil {
@@ -610,7 +666,11 @@ type Lease4Status struct {
 	State     string        `json:"state"`
 	MAC       string        `json:"mac"`
 	ClientID  string        `json:"client_id"`
+	Identity  string        `json:"identity,omitempty"` // the client ID as text (a serial number)
 	Hostname  string        `json:"hostname,omitempty"`
+	Vendor    string        `json:"vendor_class,omitempty"`
+	User      string        `json:"user_class,omitempty"`
+	Requested string        `json:"requested,omitempty"` // the options it asked for
 	ExpiresIn float64       `json:"expires_in_s"`
 	Relay     *Relay4Status `json:"relay,omitempty"`
 }
@@ -649,6 +709,7 @@ func (s *server4) status(withLeases bool) ServerStatus4 {
 	}
 	for _, l := range s.leases {
 		ls := Lease4Status{Address: l.addr.String(), State: l.state, MAC: l.mac.String(), ClientID: l.client, Hostname: l.hostname,
+			Identity: l.who.id, Vendor: l.who.vendor, User: l.who.user, Requested: l.who.requested,
 			ExpiresIn: max(0, secs(l.expires.Sub(now)))}
 		if l.state == stBound && !now.Before(l.expires) {
 			ls.State = stExpired

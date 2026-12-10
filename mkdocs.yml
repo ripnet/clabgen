@@ -28,6 +28,7 @@ nav:
       - MACsec: macsec.md
       - Monitoring a mirrored link: wire.md
       - DHCP: dhcp.md
+      - File server and ZTP: file-server.md
       - TWAMP / STAMP reflector: twamp.md
   - Examples:
       - examples/index.md

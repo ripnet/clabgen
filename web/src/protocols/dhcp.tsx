@@ -38,7 +38,11 @@ registerView("dhcpv6", { summary: summary6 });
 // ---- servers ----
 
 type Relay4 = { giaddr: string; hops: number; circuit_id?: string; remote_id?: string; link_selection?: string; subscriber_id?: string; other_suboptions?: string[] };
-type Lease4 = { address: string; state: string; mac: string; client_id: string; hostname?: string; expires_in_s: number; relay?: Relay4 };
+// identity is the client ID as text (an SR OS router's serial number);
+// the classes and requested options say what the client is and wants
+// (zero touch provisioning: "…;ZTP").
+type Who = { identity?: string; vendor_class?: string; user_class?: string; requested?: string };
+type Lease4 = Who & { address: string; state: string; mac: string; client_id: string; hostname?: string; expires_in_s: number; relay?: Relay4 };
 type Pool4 = { subnet: string; range: string; size: string; bound: number; offered: number };
 type Server4 = { paused?: boolean; paused_for_s?: number; pools: Pool4[]; leases?: Lease4[]; counters: Record<string, number> };
 
@@ -52,7 +56,7 @@ type Hop6 = {
   client_link_layer_address?: string;
   other_options?: string[];
 };
-type Binding6 = { prefix: string; kind: string; state: string; duid: string; iaid: number; preferred_in_s: number; valid_in_s: number; relays?: Hop6[] };
+type Binding6 = Who & { prefix: string; kind: string; state: string; duid: string; iaid: number; preferred_in_s: number; valid_in_s: number; relays?: Hop6[] };
 type Pool6 = { link: string; addresses?: string; addresses_bound: number; prefixes?: string; prefixes_bound: number };
 type Server6 = { duid: string; paused?: boolean; paused_for_s?: number; pools: Pool6[]; bindings?: Binding6[]; counters: Record<string, number> };
 
@@ -96,7 +100,20 @@ function hopsText(hs?: Hop6[]): string[] {
   });
 }
 
-const secsText = (s: number) => `${Math.round(s)} s`;
+// Leases are "infinite" at 2^32-1 s (136 years).
+const secsText = (s: number) => (s > 1e9 ? "never" : `${Math.round(s)} s`);
+
+// WhoLines: what a client said about itself, under its MAC or DUID.
+function WhoLines({ w, skip }: { w: Who; skip?: string }) {
+  return (
+    <>
+      {w.identity && w.identity !== skip && <div title="client ID">{w.identity}</div>}
+      {w.vendor_class && <div className="muted" title="vendor class">{w.vendor_class}</div>}
+      {w.user_class && <div className="muted" title="user class">{w.user_class}</div>}
+      {w.requested && <div className="muted small" title="options requested">asks {w.requested}</div>}
+    </>
+  );
+}
 
 function Counters({ c }: { c: Record<string, number> }) {
   return <ValueView value={{ counters: c }} />;
@@ -154,6 +171,7 @@ function Server4Status({ status }: { status: JsonObject }) {
                   <td className="mono">
                     {l.mac}
                     {l.hostname && <div className="muted">{l.hostname}</div>}
+                    <WhoLines w={l} skip={l.mac} />
                   </td>
                   <td className="mono">{secsText(l.expires_in_s)}</td>
                   <td className="mono">{relay4Text(l.relay)}</td>
@@ -225,6 +243,7 @@ function Server6Status({ status }: { status: JsonObject }) {
                   <td>{b.state}</td>
                   <td className="mono">
                     {b.duid} · {fmtScalar(b.iaid, "iaid")}
+                    <WhoLines w={b} />
                   </td>
                   <td className="mono">{secsText(b.valid_in_s)}</td>
                   <td className="mono">

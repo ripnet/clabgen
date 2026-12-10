@@ -57,6 +57,14 @@ type worker struct {
 	mu          sync.Mutex
 	pausedUntil time.Time // zero: answering; far future: until resume
 	counters    map[string]uint64
+	cleanup     []func()
+}
+
+// onStop runs f when the server stops.
+func (w *worker) onStop(f func()) {
+	w.mu.Lock()
+	w.cleanup = append(w.cleanup, f)
+	w.mu.Unlock()
 }
 
 func newWorker(env protocol.Env) *worker {
@@ -158,6 +166,13 @@ func (w *worker) Stop() {
 		close(w.stop)
 	}
 	<-w.ended
+	w.mu.Lock()
+	fs := w.cleanup
+	w.cleanup = nil
+	w.mu.Unlock()
+	for _, f := range fs {
+		f()
+	}
 }
 
 // ours reports whether a is one of the device's addresses.

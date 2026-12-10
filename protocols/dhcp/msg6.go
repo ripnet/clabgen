@@ -35,6 +35,8 @@ const (
 	Opt6RelayMsg     uint16 = 9
 	Opt6StatusCode   uint16 = 13
 	Opt6RapidCommit  uint16 = 14
+	Opt6UserClass    uint16 = 15
+	Opt6VendorClass  uint16 = 16
 	Opt6InterfaceID  uint16 = 18
 	Opt6DNS          uint16 = 23
 	Opt6DomainList   uint16 = 24
@@ -42,6 +44,7 @@ const (
 	Opt6IAPrefix     uint16 = 26
 	Opt6RemoteID     uint16 = 37 // RFC 4649
 	Opt6SubscriberID uint16 = 38 // RFC 4580
+	Opt6BootFileURL  uint16 = 59 // boot file URL (RFC 5970)
 	Opt6ClientLLAddr uint16 = 79 // client link-layer address (RFC 6939)
 
 	StatusSuccess       uint16 = 0

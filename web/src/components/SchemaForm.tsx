@@ -11,7 +11,8 @@ import { YamlEditor } from "./yaml/YamlEditor";
 // line, e.g. "{address} AS {remote_as}[ · {description}]": bracketed parts
 // only when their fields are set) and x-show-if ("type=a|b" or "type!=c":
 // the field applies only for those values of a sibling field), x-title (a
-// section's name in place of its field's).
+// section's name in place of its field's), x-multiline (a text field edited
+// in a full-width text area: a file's content).
 export type Schema = {
   "x-title"?: string;
   "x-group"?: string;
@@ -19,6 +20,7 @@ export type Schema = {
   "x-common"?: boolean | string;
   "x-summary"?: string;
   "x-show-if"?: string;
+  "x-multiline"?: boolean | string;
   type?: string | string[];
   properties?: Record<string, Schema>;
   required?: string[];
@@ -94,6 +96,8 @@ function isSet(v: unknown): boolean {
 const isAdvanced = (s: Schema) =>
   s["x-advanced"] === true || s["x-advanced"] === "true";
 const isCommon = (s: Schema) => s["x-common"] === true || s["x-common"] === "true";
+const isMultiline = (s: Schema) =>
+  s["x-multiline"] === true || s["x-multiline"] === "true";
 
 // applies evaluates a field's x-show-if against its siblings (an unset
 // sibling counts as its default).
@@ -212,7 +216,11 @@ const Ctx = createContext<FormCtx>({
 // may hold an address, prefix or MAC).
 const steppable = (s: Schema) => {
   const t = typeOf(s);
-  return !s.enum && (t === "integer" || t === "number" || t === "string");
+  return (
+    !s.enum &&
+    !isMultiline(s) &&
+    (t === "integer" || t === "number" || t === "string")
+  );
 };
 
 // canon is a stable JSON text (keys sorted) for comparing values.
@@ -478,6 +486,19 @@ function Field(p: FieldProps) {
         <ListField {...p} />
       );
     default:
+      if (isMultiline(schema))
+        return (
+          <textarea
+            className="input mono textarea"
+            rows={Math.min(24, Math.max(6, String(value ?? "").split("\n").length + 1))}
+            spellCheck={false}
+            value={value === undefined || value === null ? "" : String(value)}
+            placeholder={defaultHint(schema)}
+            onChange={(e) =>
+              onChange(e.target.value === "" ? undefined : e.target.value)
+            }
+          />
+        );
       return (
         <input
           className="input mono"
@@ -593,7 +614,7 @@ function FieldSet({
               const ps = schema.properties![k];
               return (
                 <div
-                  className={`field${ps.items?.enum ? " wide" : ""}${errKeys.has(k) ? " error" : ""}`}
+                  className={`field${isMultiline(ps) ? " full" : ps.items?.enum ? " wide" : ""}${errKeys.has(k) ? " error" : ""}`}
                   key={k}
                 >
                   <FieldLabel name={k} schema={ps} required={req.has(k)} />

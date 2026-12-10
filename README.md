@@ -147,6 +147,9 @@ Good to know:
 - **DHCP**: clients (DHCPv4, and DHCPv6 with prefix delegation) leasing a
   device's addresses and gateway, and servers with a pool per client
   subnet that answer through relays and show what each relay inserted.
+- **Zero touch provisioning**: a file server (HTTP, FTP) with per-router
+  templates by serial number and download faults, beside the DHCP servers'
+  boot file options and router advertisements.
 - **Traffic flows**: ICMP (ping or crafted packets), UDP, and raw L2
   streams for testing circuits without an IP stack, one way or echoed.
 - **Packet capture**: every frame the ports send and receive, live in the
@@ -185,7 +188,8 @@ Also at **https://clabgen.dev/**.
 - Protocols: [CFM and Y.1731](docs/cfm.md), [IS-IS](docs/isis.md),
   [BGP](docs/bgp.md), [OSPF](docs/ospf.md), [LDP](docs/ldp.md),
   [RSVP-TE](docs/rsvp.md), [LLDP](docs/lldp.md), [MACsec](docs/macsec.md),
-  [DHCP](docs/dhcp.md), [TWAMP / STAMP](docs/twamp.md)
+  [DHCP](docs/dhcp.md), [file server and ZTP](docs/file-server.md),
+  [TWAMP / STAMP](docs/twamp.md)
 - [Monitoring a mirrored link](docs/wire.md): VLAN tags inside MPLS services
 - [Examples](docs/examples/index.md): worked labs, each built around a real test
 - [CLI](docs/cli.md): `clabgenctl`

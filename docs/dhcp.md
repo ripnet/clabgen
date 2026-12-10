@@ -202,6 +202,24 @@ interface ID, remote ID, subscriber ID and client link-layer address. In
 a test that's often the thing to check: did the relay insert the right
 circuit ID?
 
+### Zero touch provisioning
+
+For routers that provision themselves (see the [file server](file-server.md#zero-touch-provisioning)):
+
+| Setting | |
+|---|---|
+| `boot_file` (DHCPv4 pool) | option 67: the provisioning file's URL, e.g. `http://192.0.2.1/ztp/provision.txt` |
+| `ntp` (DHCPv4 pool) | option 42: NTP servers (HTTPS downloads need the time) |
+| `boot_file_url` (DHCPv6 pool) | option 59, the same for DHCPv6 |
+| `router_advertisements` (DHCPv6 server) | router advertisements on the server's link: the device as default router (`router_lifetime`, 1800 s), the M and O flags, the pools' links on-link. Clients that take their default route only from RAs (SR OS in ZTP) need them |
+| `lease_time: 4294967295` | an infinite lease, as SR OS asks for (shown as "never") |
+
+The lease tables show what each client says about itself: its client ID
+as text (an SR OS router's chassis serial number; a MAC for the usual
+hardware-type IDs and DUID-LL), its vendor class (DHCPv4 option 60,
+DHCPv6 16), its user class (77, 15: `…;ZTP` from a router in ZTP) and the
+options it asked for.
+
 ### Actions
 
 | Action | |

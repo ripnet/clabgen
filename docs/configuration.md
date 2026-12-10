@@ -72,6 +72,7 @@ protocols:                   # protocol instances and traffic flows, each on a d
 | `monitor` | monitor port for a router's port mirror ([Monitoring a mirrored link](wire.md)) |
 | `dhcp`, `dhcpv6` | DHCP clients that lease a device's addresses ([DHCP](dhcp.md)) |
 | `dhcp-server`, `dhcpv6-server` | DHCP servers, on the link or behind relays ([DHCP](dhcp.md#servers)) |
+| `file-server` | HTTP and FTP file server, per-client templates and faults: zero touch provisioning ([File server](file-server.md)) |
 | `icmp`, `udp`, `l2`, `packet` | [traffic flows](flows.md) |
 | `udp-echo`, `l2-echo` | responders that send flows back |
 | `twamp-reflector` | TWAMP Light / STAMP reflector for a router's delay and loss measurements ([TWAMP](twamp.md)) |

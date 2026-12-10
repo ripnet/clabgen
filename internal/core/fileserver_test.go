@@ -1,0 +1,350 @@
+package core_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ripnet/clabgen/internal/core"
+	"github.com/ripnet/clabgen/internal/ipstack"
+	"github.com/ripnet/clabgen/internal/pkt"
+	"github.com/ripnet/clabgen/internal/protocol"
+	_ "github.com/ripnet/clabgen/protocols/fileserver"
+)
+
+// A client that fetches files from its device over HTTP and FTP, as a
+// router in zero touch provisioning does.
+func init() { protocol.Register(testFetch{}) }
+
+type fetchArgs struct {
+	URL      string `json:"url"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	Active   bool   `json:"active"`
+}
+
+type testFetch struct{}
+
+func (testFetch) Name() string         { return "test-fetch" }
+func (testFetch) Description() string  { return "test file client" }
+func (testFetch) NewConfig() any       { return &struct{}{} }
+func (testFetch) EtherTypes() []uint16 { return nil }
+func (testFetch) Actions() []protocol.Action {
+	return []protocol.Action{{Name: "get", NewArgs: func() any { return &fetchArgs{} }}}
+}
+func (testFetch) Start(env protocol.Env, _ any) (protocol.Session, error) { return &fetcher{env}, nil }
+
+type fetcher struct{ env protocol.Env }
+
+func (*fetcher) HandleRx(*pkt.Frame) {}
+func (*fetcher) Status() any         { return nil }
+func (*fetcher) Stop()               {}
+
+// fetchResult is what a get returns: the body, or the error.
+type fetchResult struct {
+	Code  int    `json:"code"`
+	Body  string `json:"body"`
+	Error string `json:"error,omitempty"`
+}
+
+func (f *fetcher) Action(ctx context.Context, _ string, a any) (any, error) {
+	args := a.(*fetchArgs)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if strings.HasPrefix(args.URL, "ftp://") {
+		code, body, err := f.ftp(ctx, args)
+		r := fetchResult{Code: code, Body: body}
+		if err != nil {
+			r.Error = err.Error()
+		}
+		return r, nil
+	}
+	c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return f.env.IP().DialTCP(ctx, netip.MustParseAddrPort(addr), netip.Addr{}, 0)
+	}}}
+	resp, err := c.Get(args.URL)
+	if err != nil {
+		return fetchResult{Error: err.Error()}, nil
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	r := fetchResult{Code: resp.StatusCode, Body: string(b)}
+	if err != nil {
+		r.Error = err.Error()
+	}
+	return r, nil
+}
+
+// ftp fetches ftp://host/path (passive, or active).
+func (f *fetcher) ftp(ctx context.Context, a *fetchArgs) (int, string, error) {
+	rest := strings.TrimPrefix(a.URL, "ftp://")
+	host, p, _ := strings.Cut(rest, "/")
+	ap, err := netip.ParseAddrPort(host)
+	if err != nil {
+		ap = netip.AddrPortFrom(netip.MustParseAddr(strings.Trim(host, "[]")), 21)
+	}
+	c, err := f.env.IP().DialTCP(ctx, ap, netip.Addr{}, 0)
+	if err != nil {
+		return 0, "", err
+	}
+	defer c.Close()
+	r := bufio.NewReader(c)
+	read := func() (int, string, error) {
+		line := ""
+		for {
+			l, err := r.ReadString('\n')
+			if err != nil {
+				return 0, "", err
+			}
+			line = strings.TrimRight(l, "\r\n")
+			if len(line) >= 4 && line[3] == ' ' {
+				break
+			}
+		}
+		code, _ := strconv.Atoi(line[:3])
+		return code, line, nil
+	}
+	cmd := func(s string) (int, string, error) {
+		if _, err := io.WriteString(c, s+"\r\n"); err != nil {
+			return 0, "", err
+		}
+		return read()
+	}
+	if code, _, err := read(); err != nil || code != 220 {
+		return code, "", fmt.Errorf("greeting %d %v", code, err)
+	}
+	user := a.User
+	if user == "" {
+		user = "anonymous"
+	}
+	cmd("USER " + user)
+	if code, line, _ := cmd("PASS " + a.Password); code != 230 {
+		return code, "", errors.New(line)
+	}
+	cmd("TYPE I")
+	var dc net.Conn
+	var l net.Listener
+	if a.Active {
+		local := ipstack.AddrPortOf(c.LocalAddr()).Addr()
+		l, err = f.env.IP().ListenTCP(local, 0, local.Is6(), 0)
+		if err != nil {
+			return 0, "", err
+		}
+		defer l.Close()
+		port := ipstack.AddrPortOf(l.Addr()).Port()
+		if code, line, _ := cmd(fmt.Sprintf("EPRT |%d|%s|%d|", map[bool]int{false: 1, true: 2}[local.Is6()], local, port)); code != 200 {
+			return code, "", errors.New(line)
+		}
+	} else {
+		code, line, _ := cmd("EPSV")
+		if code != 229 {
+			return code, "", errors.New(line)
+		}
+		i := strings.Index(line, "(|||")
+		port, _ := strconv.Atoi(strings.TrimSuffix(line[i+4:], "|)"))
+		dc, err = f.env.IP().DialTCP(ctx, netip.AddrPortFrom(ap.Addr(), uint16(port)), netip.Addr{}, 0)
+		if err != nil {
+			return 0, "", err
+		}
+		defer dc.Close()
+	}
+	code, line, _ := cmd("RETR /" + p)
+	if code != 150 {
+		return code, "", errors.New(line)
+	}
+	if l != nil {
+		dc, err = l.Accept()
+		if err != nil {
+			return 0, "", err
+		}
+		defer dc.Close()
+	}
+	b, _ := io.ReadAll(dc)
+	code, line, _ = read()
+	if code != 226 {
+		return code, string(b), errors.New(line)
+	}
+	return code, string(b), nil
+}
+
+func fetch(t *testing.T, e *core.Engine, name string, args string) fetchResult {
+	t.Helper()
+	v, err := e.RunAction(context.Background(), name, "get", json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(v)
+	var r fetchResult
+	json.Unmarshal(b, &r)
+	return r
+}
+
+func sha(s string) string { x := sha256.Sum256([]byte(s)); return hex.EncodeToString(x[:]) }
+
+// Zero touch provisioning against clabgen: a client identified as a router
+// (a serial number as its client ID) leases an address with the boot file
+// URL, then fetches a provisioning file filled in for it, its own config by
+// the checksum the provisioning file gives, and an image from a folder;
+// over HTTP and FTP, with faults.
+func TestFileServer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "images"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	image := strings.Repeat("0123456789abcdef", 4096) // 64 KiB
+	if err := os.WriteFile(filepath.Join(dir, "images", "both.tim"), []byte(image), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, b, _, _ := newPair()
+	if _, err := b.CreateDevice(core.DeviceSpec{Name: "srv", Port: "eth1", MAC: "02:00:00:00:0b:01", Addresses: []string{"10.0.0.1/24", "2001:db8::1/64"}}); err != nil {
+		t.Fatal(err)
+	}
+	mkProto(t, b, "dhcp4", "dhcp-server", "srv", `{"lease_time": 4294967295, "pools": [{"subnet": "10.0.0.0/24", "start": "10.0.0.100", "end": "10.0.0.199",
+		"router": "10.0.0.1", "boot_file": "http://10.0.0.1/ztp/provision.txt"}]}`)
+	cfg := map[string]any{
+		"dir": dir,
+		"files": []map[string]any{
+			{"path": "/ztp/provision.txt", "template": true, "content": "download {\n    config \"cf3:/ztp.cfg\" {\n        primary-url \"http://{server}/configs/{client_id}.cfg\"\n" +
+				"        verification { hash-algorithm sha256; hash-value \"{sha256:/configs/{client_id}.cfg}\" }\n    }\n" +
+				"    image \"cf3:/both.tim\" { primary-url \"ftp://{server}/images/both.tim\" size {size:/images/both.tim} }\n}\n"},
+			{"path": "/configs/{client_id}.cfg", "template": true, "content": "configure { system { name \"{hostname}-{client_id}\" } } # {system_ip} {vendor_class}\n"},
+			{"path": "/flaky.txt", "content": "finally", "fail_first": 2},
+			{"path": "/short.txt", "content": "0123456789", "truncate_at": 4},
+			{"path": "/bad.txt", "content": "0123456789", "corrupt": true},
+		},
+		"clients": []map[string]any{{"client_id": "SRSIM", "vars": map[string]string{"system_ip": "192.0.2.11"}}},
+		"users":   []map[string]any{{"name": "ztp", "password": "secret"}},
+	}
+	raw, _ := json.Marshal(cfg)
+	mkProto(t, b, "files", "file-server", "srv", string(raw))
+
+	if _, err := a.CreateDevice(core.DeviceSpec{Name: "sr", Port: "eth1", MAC: "02:00:00:00:0a:01"}); err != nil {
+		t.Fatal(err)
+	}
+	// As SR OS sends it: a type-0 client identifier, the serial.
+	mkProto(t, a, "sr-v4", "dhcp", "sr", `{"client_id": "0x00535253494d", "hostname": "sr1", "vendor_class": "NOKIA:7750 SR-1"}`)
+	mkProto(t, a, "get", "test-fetch", "sr", `{}`)
+	defer func() {
+		if t.Failed() {
+			t.Logf("files %v", flowStatus(t, b, "files"))
+		}
+	}()
+	eventually(t, "bound", func() bool { return flowStatus(t, a, "sr-v4")["state"] == "bound" })
+
+	// The server knows the client by its serial.
+	l := flowStatus(t, b, "dhcp4")["leases"].([]any)[0].(map[string]any)
+	if l["identity"] != "SRSIM" || l["vendor_class"] != "NOKIA:7750 SR-1" {
+		t.Fatalf("lease %v", l)
+	}
+
+	conf := "configure { system { name \"sr1-SRSIM\" } } # 192.0.2.11 NOKIA:7750 SR-1\n"
+	r := fetch(t, a, "get", `{"url": "http://10.0.0.1/ztp/provision.txt"}`)
+	if r.Code != 200 || !strings.Contains(r.Body, `primary-url "http://10.0.0.1/configs/SRSIM.cfg"`) ||
+		!strings.Contains(r.Body, `hash-value "`+sha(conf)+`"`) || !strings.Contains(r.Body, "size 65536") ||
+		!strings.Contains(r.Body, `ftp://10.0.0.1/images/both.tim`) {
+		t.Fatalf("provisioning file: %+v", r)
+	}
+	if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/configs/SRSIM.cfg"}`); r.Body != conf {
+		t.Fatalf("config: %+v", r)
+	}
+	if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/configs/OTHER.cfg"}`); r.Code != 404 {
+		t.Fatalf("another router's config: %+v", r)
+	}
+
+	// FTP, passive and active; logins checked; paths as SR OS writes them.
+	for _, active := range []bool{false, true} {
+		r := fetch(t, a, "get", fmt.Sprintf(`{"url": "ftp://10.0.0.1/./images/both.tim", "user": "ztp", "password": "secret", "active": %v}`, active))
+		if r.Error != "" || r.Body != image {
+			t.Fatalf("ftp active=%v: %d bytes, %s", active, len(r.Body), r.Error)
+		}
+	}
+	if r := fetch(t, a, "get", `{"url": "ftp://10.0.0.1/images/both.tim", "user": "ztp", "password": "wrong"}`); r.Code != 530 {
+		t.Fatalf("wrong password: %+v", r)
+	}
+
+	// Faults: the first two requests fail, then it's served; a truncated
+	// file; a corrupted one keeps its size.
+	for i, want := range []int{404, 404, 200} {
+		if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/flaky.txt"}`); r.Code != want {
+			t.Fatalf("flaky %d: %+v", i, r)
+		}
+	}
+	if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/short.txt"}`); r.Error == "" || r.Body != "0123" {
+		t.Fatalf("truncated: %+v", r)
+	}
+	if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/bad.txt"}`); r.Code != 200 || !strings.HasPrefix(r.Body, "01234") || !strings.HasSuffix(r.Body, "6789") || r.Body == "0123456789" {
+		t.Fatalf("corrupt: %+v", r)
+	}
+	// Paused: refused.
+	if _, err := b.RunAction(context.Background(), "files", "pause", nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := fetch(t, a, "get", `{"url": "http://10.0.0.1/ztp/provision.txt"}`); r.Code != 503 {
+		t.Fatalf("paused: %+v", r)
+	}
+	b.RunAction(context.Background(), "files", "resume", nil)
+
+	// The log knows who fetched what; the file list has the image's hash.
+	st := flowStatus(t, b, "files")
+	tr := st["transfers"].([]any)
+	last := tr[0].(map[string]any)
+	if last["result"] != "paused" || last["client_id"] != "SRSIM" || last["client"] != "10.0.0.100" {
+		t.Fatalf("last transfer %v", last)
+	}
+	var img map[string]any
+	for _, f := range st["files"].([]any) {
+		if f.(map[string]any)["path"] == "/images/both.tim" {
+			img = f.(map[string]any)
+		}
+	}
+	if img == nil || img["sha256"] != sha(image) || img["size"] != 65536.0 {
+		t.Fatalf("files %v", st["files"])
+	}
+	c := st["clients"].([]any)[0].(map[string]any)
+	if c["client_id"] != "SRSIM" || c["failed"].(float64) < 4 {
+		t.Fatalf("clients %v", st["clients"])
+	}
+}
+
+// The DHCPv6 server's router advertisements give a client its default
+// route, and option 59 the boot file URL.
+func TestDHCPv6ServerRA(t *testing.T) {
+	a, b, _, _ := newPair()
+	if _, err := b.CreateDevice(core.DeviceSpec{Name: "srv", Port: "eth1", MAC: "02:00:00:00:0b:01", Addresses: []string{"2001:db8::1/64"}}); err != nil {
+		t.Fatal(err)
+	}
+	mkProto(t, b, "dhcp6", "dhcpv6-server", "srv", `{"router_advertisements": true, "pools": [{"link": "2001:db8::/64", "start": "2001:db8::100", "end": "2001:db8::1ff",
+		"boot_file_url": "http://[2001:db8::1]/ztp/provision.txt"}]}`)
+	if _, err := a.CreateDevice(core.DeviceSpec{Name: "sr", Port: "eth1", MAC: "02:00:00:00:0a:01"}); err != nil {
+		t.Fatal(err)
+	}
+	mkProto(t, a, "sr-v6", "dhcpv6", "sr", `{"ia_na": true, "ra": true}`)
+	defer func() {
+		if t.Failed() {
+			t.Logf("client %v", flowStatus(t, a, "sr-v6"))
+			t.Logf("server %v", flowStatus(t, b, "dhcp6"))
+		}
+	}()
+	eventuallyLong(t, "bound", func() bool { st := flowStatus(t, a, "sr-v6"); return st["state"] == "bound" && st["gateway"] != nil })
+	st := flowStatus(t, a, "sr-v6")
+	if st["gateway"] != pkt.LinkLocal(pkt.MAC{2, 0, 0, 0, 0x0b, 1}).String() {
+		t.Fatalf("no gateway from the RA: %v", st)
+	}
+	if c := flowStatus(t, b, "dhcp6")["counters"].(map[string]any); num(c, "tx_router_advertisement") == 0 {
+		t.Fatalf("counters %v", c)
+	}
+}
