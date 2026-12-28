@@ -129,6 +129,7 @@ type ztpProgress struct {
 	prov           string // the provisioning file's path
 	provProto      string
 	started        time.Time // provisioning file fetched
+	leased         time.Time // the lease it started from, if it has one
 	done           time.Time
 	failed         string
 	last           time.Time
@@ -154,6 +155,12 @@ func (s *server) ztpTrack(t Transfer) []ztpEvent {
 		}
 		p.attempt++
 		p.addr, p.prov, p.provProto, p.started, p.done, p.failed = t.Client, t.Path, t.Protocol, t.Time, time.Time{}, ""
+		p.leased = time.Time{}
+		if a, err := netip.ParseAddr(t.Client); err == nil {
+			if l, ok := leasebook.Lookup(s.env.IP(), a); ok && !l.Bound.IsZero() && !l.Bound.After(t.Time) {
+				p.leased = l.Bound
+			}
+		}
 		p.steps = nil
 		local := s.localHosts()
 		for _, e := range t.prov {
@@ -244,7 +251,11 @@ func (p *ztpProgress) check(now time.Time) []ztpEvent {
 	}
 	p.done, p.failed = now, ""
 	p.completedTotal++
-	took := now.Sub(p.started)
+	from := p.started
+	if !p.leased.IsZero() {
+		from = p.leased
+	}
+	took := now.Sub(from)
 	return []ztpEvent{{"ztp-complete", fmt.Sprintf("%s: provisioned in %.1f s (attempt %d): it reboots into its config next", p.id, took.Seconds(), p.attempt),
 		map[string]any{"client_id": p.id, "client": p.addr, "attempt": p.attempt, "seconds": took.Seconds()}}}
 }
