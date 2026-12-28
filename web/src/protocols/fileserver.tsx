@@ -205,7 +205,7 @@ function ZTP({ routers }: { routers: ZTPClient[] }) {
             {c.previous && (
               <div className="ztp-note muted">
                 attempt {c.attempt - 1}: {c.previous}
-                {c.completed ? ` · ${c.completed} completed in all` : ""}
+                {(c.completed ?? 0) > 1 ? ` · provisioned ${c.completed} times in all` : ""}
               </div>
             )}
           </div>
