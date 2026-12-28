@@ -16,7 +16,8 @@
   [DHCP subscribers](../docs/examples/dhcp.md) example.
 - [`provisioning`](provisioning): zero touch provisioning. A Nokia vSIM
   with no config gets its lease, provisioning file and config in-band
-  through a Nokia SR-SIM relay, from a clabgen DHCP and file server.
+  through a Nokia SR-SIM relay, from a clabgen DHCP and file server; over
+  HTTP, or over HTTPS with an NTP server.
   Walked through in the docs'
   [Zero touch provisioning](../docs/examples/provisioning.md) example.
 - [`convergence`](convergence): what a link failure costs traffic across a

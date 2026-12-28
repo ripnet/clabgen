@@ -29,6 +29,7 @@ nav:
       - Monitoring a mirrored link: wire.md
       - DHCP: dhcp.md
       - File server and ZTP: file-server.md
+      - NTP server: ntp.md
       - TWAMP / STAMP reflector: twamp.md
   - Examples:
       - examples/index.md

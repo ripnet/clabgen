@@ -1,6 +1,7 @@
 // The provisioning example's stills and config forms
 // (docs/examples/provisioning.md), from a running examples/provisioning lab
-// after r1 has provisioned itself (start-ztp.sh) and answers the ping:
+// after r1 has provisioned itself (start-ztp.sh) and answers the ping; with
+// server-https.yml applied instead, the HTTPS stills:
 //   node example-provisioning.mjs UI_URL OUT_DIR WORK_DIR light|dark
 // OUT_DIR gets the PNGs. example.sh runs the UI and calls this for both schemes.
 import { createRequire } from "node:module";
@@ -33,6 +34,15 @@ async function still(name, hash, size = { width: 1440, height: 900 }) {
   await page.setViewportSize(size);
   await go(hash);
   await page.screenshot({ path: `${out}/provisioning-${name}${suffix}.png` });
+}
+
+// Over HTTPS (server-https.yml applied: it has an NTP server): the file
+// server with its CA and the NTP server, then done.
+if (server("protocols").includes("ntp-server")) {
+  await still("https-files", "#/a/clab-provisioning-server/p/files", { width: 1440, height: 1300 });
+  await still("ntp", "#/a/clab-provisioning-server/p/ntp");
+  await browser.close();
+  process.exit(0);
 }
 
 // Pages: the lease (r1's serial, vendor and user class), the file server

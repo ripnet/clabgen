@@ -2,7 +2,8 @@
 # Put r1 into zero touch provisioning: set its BOF to auto-boot (DHCPv4,
 # in-band on vlan 127) and reboot it. Follow it with
 #   docker logs -f clab-provisioning-r1
-# (SSH refuses logins while the router is in ZTP).
+# (SSH refuses logins while the router is in ZTP). Over IPv4: once provisioned,
+# its BOF has a route back to the management network for IPv4 only.
 #   ./start-ztp.sh [node]   (default: r1; the password from SROS_PASSWORD, default admin)
 set -euo pipefail
 host=clab-provisioning-${1:-r1}
@@ -15,6 +16,6 @@ host=clab-provisioning-${1:-r1}
     echo "$c"; sleep 1
   done
   sleep 3
-} | timeout 60 sshpass -p "${SROS_PASSWORD:-admin}" ssh -tt -o StrictHostKeyChecking=no \
+} | timeout 60 sshpass -p "${SROS_PASSWORD:-admin}" ssh -4 -tt -o StrictHostKeyChecking=no \
       -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "admin@$host" | tr -d '\r' | grep -E "MINOR|MAJOR|Error|reboot" || true
 echo "$host is rebooting into ZTP: docker logs -f $host"

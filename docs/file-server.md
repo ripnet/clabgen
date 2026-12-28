@@ -1,6 +1,7 @@
 # File server
 
-A `file-server` serves files from a device over HTTP and FTP: what a router
+A `file-server` serves files from a device over HTTP, HTTPS, FTP and TFTP:
+what a router
 fetches in zero touch provisioning (its provisioning file, its config, a
 software image), or any other file a lab needs on the far side of the
 routers under test. Files are written in the scenario or read from a folder
@@ -30,7 +31,7 @@ protocols:
 ```
 
 It listens on port 80 (HTTP) and 21 (FTP) on every address of the device,
-IPv4 and IPv6.
+IPv4 and IPv6, and on 443 (HTTPS) and 69 (TFTP) when they're turned on.
 
 ## Zero touch provisioning
 
@@ -130,6 +131,85 @@ What an SR OS router does, as seen from clabgen:
 - **SR-SIM**: an SR-SIM (26.10) in ZTP gets its lease in-band but its
   download never leaves the router. A vSIM goes all the way through.
 
+### Over HTTPS
+
+The provisioning file itself comes over HTTP or FTP; what it names can come
+over HTTPS. The router has to trust the server's certificate: the
+provisioning file's `import` block has it download the CA and its CRL and
+make them a trust anchor, and each HTTPS download names that trust anchor. It also has
+to know the time, to check the certificate: it waits for it from the NTP
+server its lease names, so add an [NTP server](ntp.md) and the DHCP
+server's `ntp` option (42).
+
+```yaml
+protocols:
+  - name: dhcp4
+    type: dhcp-server
+    device: srv
+    config:
+      lease_time: 4294967295
+      pools:
+        - {subnet: 192.0.2.0/24, start: 192.0.2.100, end: 192.0.2.200, router: 192.0.2.1,
+           boot_file: "http://192.0.2.1/ztp/provision.txt", ntp: [192.0.2.1]}
+  - {name: ntp, type: ntp-server, device: srv}
+  - name: files
+    type: file-server
+    device: srv
+    config:
+      https: true
+      ca_cert: /clab/ztp/ca.pem         # the CA is kept here: the same one after a restart
+      ca_key: /clab/ztp/ca.key
+      files:
+        - path: /ztp/provision.txt
+          template: true
+          content: |
+            import {
+                trust-anchor CLABGEN {
+                    cert "cf3:/ca.pem" {
+                        format pem
+                        primary-url "http://{server}{ca_file}"
+                    }
+                    crl "cf3:/ca.crl" {
+                        format der
+                        primary-url "http://{server}{crl_file}"
+                    }
+                }
+            }
+            download {
+                config "cf3:/ztp.cfg" {
+                    primary-url "https://{server}/configs/{client_id}.cfg"
+                    primary-trust-anchor CLABGEN
+                }
+            }
+            bof {
+                primary-image cf3:/timos/
+                primary-config cf3:/ztp.cfg
+            }
+```
+
+- **The CA**: the server makes one and issues itself a certificate from it
+  for whichever of its addresses a client connects to. It serves the CA's
+  certificate at `ca_file` (`/ca.pem`, PEM) and its CRL at `crl_file`
+  (`/ca.crl`, DER) over every protocol.
+- **The CRL**: SR OS won't take the server's certificate without one in
+  the trust anchor (the handshake fails with `certificate verify failed`). With `ca_cert`
+  and `ca_key` it keeps the CA in those files (made the first time, used
+  after): a router that trusts it, in its provisioning or in its config,
+  goes on trusting it when the server restarts. Without them a new CA is
+  made at every start.
+- **In the router's config**: a router in service that fetches over HTTPS
+  needs the CA too. `{ca_pem}` puts its certificate into a template;
+  `{ca_sha256}` is its fingerprint.
+- **Keys**: RSA. SR OS in ZTP (25.3) offers only TLS 1.2 with RSA key
+  exchange and AES-CBC, and RSA signatures, so the server accepts those as
+  well as the usual suites.
+- **Dates**: the certificates are valid from 2000 to 2099, so a router whose
+  clock is off still accepts them. `tls_fault` gives it one it should
+  refuse.
+- **Time**: SR OS logs `Waiting for system time` until its clock is set. If
+  its clock is far off, ntpd steps it only after a few minutes of
+  consistent answers, so allow for that in a test's timings.
+
 ## Files
 
 Each request is matched against `files` in order, then against `dir`:
@@ -159,7 +239,9 @@ blocks), and so are unknown names.
 | `{mac}`, `{hostname}`, `{vendor_class}`, `{user_class}` | from its DHCP lease |
 | `{server_ip}` | the address the client connected to |
 | `{server}` | the same, bracketed for IPv6: for URLs |
-| `{http_port}`, `{ftp_port}` | the server's ports |
+| `{http_port}`, `{https_port}`, `{ftp_port}`, `{tftp_port}` | the server's ports |
+| `{ca_pem}` | with HTTPS, the CA's certificate (PEM): to trust it in a config |
+| `{ca_sha256}`, `{ca_file}`, `{crl_file}` | its fingerprint, and where it and its CRL are served |
 | `{name}` | a variable: from the client's entry in `clients` (by client ID or address), else from `vars` |
 | `{sha256:/path}`, `{md5:/path}` | the checksum of another served file as this client gets it (`/path` may hold placeholders) |
 | `{size:/path}` | its size in bytes |
@@ -185,23 +267,49 @@ apply in place: change them while a router is fetching.
 `fail_first` counts per client (by ID) and file; the `clear` action starts
 the counts over.
 
+Over TFTP, `fail` and `fail_first` answer with a TFTP error (file not found,
+or not defined with a message), or not at all for `drop`; `truncate_at`
+ends the transfer early with a short block, so the client takes the start
+of the file for all of it.
+
+HTTPS has faults of its own, in the certificate (they apply in place):
+
+| `tls_fault` | |
+|---|---|
+| `expired` | valid in 2000 only |
+| `wrong-name` | for another name, not the address connected to |
+| `untrusted` | self-signed, not from the CA |
+| `revoked` | from the CA, but on its CRL |
+
+The client should refuse each one: the transfer log shows no request,
+and the router's log says why.
+
 ## Settings
 
 | Setting | Default | |
 |---|---|---|
 | `http`, `http_port` | true, 80 | serve over HTTP (GET and HEAD) |
+| `https`, `https_port` | false, 443 | serve over HTTPS too (TLS 1.2 and 1.3), the same as over HTTP |
+| `ca_file`, `crl_file` | `/ca.pem`, `/ca.crl` | where the CA's certificate (PEM) and CRL (DER) are served |
+| `ca_cert`, `ca_key` | | keep the CA in these files (PEM): used if they're there, else made and saved there, owned as the folder they're in |
+| `cert`, `key` | | or serve this certificate (PEM, its chain included) and key instead, as they are |
+| `tls_names` | | host names for the certificate as well as the address (for URLs by name) |
 | `ftp`, `ftp_port` | true, 21 | serve over FTP: passive (PASV, EPSV) and active (PORT, EPRT) mode, SIZE, RETR, LIST, NLST; read only |
+| `tftp`, `tftp_port` | false, 69 | serve over TFTP (RFC 1350): read only, octet mode, with the `blksize` (up to 1428), `tsize` and `timeout` options; each transfer from a port of its own, retried on timeouts |
 | `users` | any | FTP logins (`name`, `password`); without any, every login is accepted |
 | `dir` | | a folder of the container to serve under the root |
 | `files` | | files, see above |
 | `vars` | | variables for every client |
 | `clients` | | variables per client: `client_id` (as the lease shows it, or an address) and `vars` |
 
-Changing the protocols or ports restarts the server; everything else
-applies in place.
+Changing the protocols, ports or certificate files restarts the server;
+everything else applies in place.
 
 ## Status
 
+- **Certificate**: with HTTPS, the CA (its subject, fingerprint, expiry,
+  where it and its CRL are served, and its PEM to copy), or the
+  certificate from files.
 - **Clients**: one row per client address, with its ID from the lease,
   requests, files sent and failed, bytes, and the last file it asked for
   with the result: a router's progress through its provisioning.
@@ -220,6 +328,6 @@ naming the client and its ID.
 
 | Action | |
 |---|---|
-| `pause` | refuse every request (HTTP 503, FTP 421), for `seconds` or until `resume` |
+| `pause` | refuse every request (HTTP 503, FTP 421, a TFTP error), for `seconds` or until `resume` |
 | `resume` | serve again |
 | `clear` | forget the transfers, the counters and the `fail_first` counts |

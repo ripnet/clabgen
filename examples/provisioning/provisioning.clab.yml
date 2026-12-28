@@ -5,6 +5,7 @@
 #     10.100.0.1/24, where r1's provisioned config puts it (10.100.0.10)
 #   server:eth1 -- sr1:1/1/c2/1 (network): Base router interface 10.0.200.1/24;
 #     the DHCP server, the file server and a ping to r1 at 10.0.200.10
+#     (server-https.yml instead: over HTTPS, with an NTP server)
 # r1 is a vSIM (vrnetlab): SR-SIM 26.10 gets its lease in ZTP but never sends
 # the download in-band. It boots with containerlab's default config;
 # start-ztp.sh puts it into ZTP.

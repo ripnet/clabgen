@@ -3,6 +3,8 @@ package fileserver
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -33,7 +35,7 @@ func (s *server) serveHTTP(l net.Listener) {
 				s.wg.Done()
 			}
 		},
-		ErrorLog: nil,
+		ErrorLog: log.New(io.Discard, "", 0), // a client refusing the certificate is no error of ours
 	}
 	go func() {
 		<-s.stop
@@ -48,9 +50,13 @@ func (s *server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if conn != nil {
 		remote, local = ipstack.AddrPortOf(conn.RemoteAddr()), ipstack.AddrPortOf(conn.LocalAddr())
 	}
-	c := s.clientOf("http", remote, local)
+	proto := "http"
+	if r.TLS != nil {
+		proto = "https"
+	}
+	c := s.clientOf(proto, remote, local)
 	start := time.Now()
-	t := Transfer{Time: start, Protocol: "http", Client: c.addr.String(), Path: cleanPath(r.URL.Path)}
+	t := Transfer{Time: start, Protocol: proto, Client: c.addr.String(), Path: cleanPath(r.URL.Path)}
 	if c.leased {
 		t.ClientID = c.lease.ClientID
 	}

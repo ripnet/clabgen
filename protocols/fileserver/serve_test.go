@@ -1,9 +1,11 @@
 package fileserver
 
 import (
+	"crypto/x509"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ripnet/clabgen/internal/leasebook"
@@ -127,5 +129,66 @@ func TestValidate(t *testing.T) {
 	ok := Config{HTTP: true, HTTPPort: 80, Files: []File{{Path: "/a", Content: "x"}}}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A CA kept in files is made once, then loaded: the same CA after a
+// restart. Templates get it as {ca_pem}.
+func TestKeptCA(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{HTTPS: true, CACert: filepath.Join(dir, "ca", "ca.pem"), CAKey: filepath.Join(dir, "ca", "ca.key")}
+	a, err := newTLS(cfg, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(cfg.CAKey); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("key not saved privately: %v %v", fi, err)
+	}
+	b, err := newTLS(cfg, "files")
+	if err != nil || b.caSHA256() != a.caSHA256() {
+		t.Fatalf("not the same CA after a restart: %v", err)
+	}
+	s := testServer()
+	s.tls = b
+	v := s.varsFor(cfg, testClient())
+	if !strings.HasPrefix(v["ca_pem"], "-----BEGIN CERTIFICATE-----") || v["ca_sha256"] != a.caSHA256() || v["ca_file"] != "/ca.pem" {
+		t.Fatalf("vars %v", v)
+	}
+	// One file without the other is an error, not a new CA.
+	os.Remove(cfg.CAKey)
+	if _, err := newTLS(cfg, "files"); err == nil {
+		t.Fatal("a CA without its key was replaced")
+	}
+}
+
+// The CA's CRL is signed by it and names the certificate the revoked fault
+// gives out, and no other.
+func TestCRL(t *testing.T) {
+	ts, err := newTLS(&Config{HTTPS: true}, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crl, err := x509.ParseRevocationList(ts.crlDER)
+	if err != nil || crl.CheckSignatureFrom(ts.ca) != nil || crl.NextUpdate.Year() != 2099 {
+		t.Fatalf("crl %v %v", crl, err)
+	}
+	revoked := func(fault string) bool {
+		c, err := ts.certificate(netip.MustParseAddr("192.0.2.1"), nil, fault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, _ := x509.ParseCertificate(c.Certificate[0])
+		if err := leaf.CheckSignatureFrom(ts.ca); err != nil || leaf.PublicKeyAlgorithm != x509.RSA {
+			t.Fatalf("%s: not an RSA certificate from the CA: %v", fault, err)
+		}
+		for _, e := range crl.RevokedCertificateEntries {
+			if e.SerialNumber.Cmp(leaf.SerialNumber) == 0 {
+				return true
+			}
+		}
+		return false
+	}
+	if revoked("") || !revoked("revoked") {
+		t.Fatal("the CRL revokes the wrong certificate")
 	}
 }

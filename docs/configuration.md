@@ -72,7 +72,8 @@ protocols:                   # protocol instances and traffic flows, each on a d
 | `monitor` | monitor port for a router's port mirror ([Monitoring a mirrored link](wire.md)) |
 | `dhcp`, `dhcpv6` | DHCP clients that lease a device's addresses ([DHCP](dhcp.md)) |
 | `dhcp-server`, `dhcpv6-server` | DHCP servers, on the link or behind relays ([DHCP](dhcp.md#servers)) |
-| `file-server` | HTTP and FTP file server, per-client templates and faults: zero touch provisioning ([File server](file-server.md)) |
+| `file-server` | HTTP, HTTPS, FTP and TFTP file server, per-client templates and faults: zero touch provisioning ([File server](file-server.md)) |
+| `ntp-server` | NTP server, with a wrong time or unsynchronized as faults ([NTP server](ntp.md)) |
 | `icmp`, `udp`, `l2`, `packet` | [traffic flows](flows.md) |
 | `udp-echo`, `l2-echo` | responders that send flows back |
 | `twamp-reflector` | TWAMP Light / STAMP reflector for a router's delay and loss measurements ([TWAMP](twamp.md)) |
@@ -231,4 +232,6 @@ which it will be. Anything else restarts the instance with the new config.
 | DHCP clients | | every edit (the lease is released first) |
 | DHCP servers | pools and options (leases inside a pool are kept) | the DUID (DHCPv6) |
 | TWAMP reflector | everything (sessions and counters stay) | |
+| File server | files, folder, variables, clients, FTP users, faults, `ca_file`, `crl_file`, `tls_names`, `tls_fault` (the transfer log stays) | protocols, ports, certificate and CA files |
+| NTP server | everything (clients and counters stay) | |
 | Traffic flows, LDP, RSVP-TE, MACsec, monitor | | every edit |

@@ -1,0 +1,66 @@
+# The ZTP server over HTTPS: as server.yml, with the config fetched over HTTPS
+# and an NTP server, its address in the lease (option 42). The provisioning
+# file (over HTTP: SR OS fetches that over HTTP or FTP only) has r1 download
+# the CA and its CRL and trust it (import, trust-anchor: without the CRL,
+# SR OS refuses the server's certificate), then fetch its config over HTTPS. The CA is kept in ca/ in the topology folder, so it stays the same
+# when the server restarts.
+devices:
+  - {name: server, port: eth1, addresses: [10.0.200.10/24], gateway4: 10.0.200.1}
+protocols:
+  - name: dhcp4
+    type: dhcp-server
+    device: server
+    config:
+      lease_time: 4294967295
+      pools:
+        - {subnet: 10.127.0.0/24, start: 10.127.0.100, end: 10.127.0.199, router: 10.127.0.1,
+           boot_file: "http://10.0.200.10/ztp/provision.txt", ntp: [10.0.200.10]}
+  - name: ntp
+    type: ntp-server
+    device: server
+  - name: files
+    type: file-server
+    device: server
+    config:
+      https: true
+      ca_cert: /clab/ca/ca.pem
+      ca_key: /clab/ca/ca.key
+      files:
+        - path: /ztp/provision.txt
+          template: true
+          content: |
+            import {
+                trust-anchor CLABGEN {
+                    cert "cf3:/ca.pem" {
+                        format pem
+                        primary-url "http://{server}{ca_file}"
+                    }
+                    crl "cf3:/ca.crl" {
+                        format der
+                        primary-url "http://{server}{crl_file}"
+                    }
+                }
+            }
+            download {
+                config "cf3:/ztp.cfg" {
+                    primary-url "https://{server}/configs/{client_id}.cfg"
+                    primary-trust-anchor CLABGEN
+                    verification {
+                        hash-algorithm sha256
+                        hash-value "{sha256:/configs/{client_id}.cfg}"
+                    }
+                }
+            }
+            bof {
+                primary-image cf3:/timos/
+                primary-config cf3:/ztp.cfg
+                static-route 172.20.20.0/24 next-hop 172.31.255.29
+            }
+        - path: /configs/{client_id}.cfg
+          template: true
+          source: /clab/r1.cfg
+      vars: {name: r1, mgmt_ip: 10.100.0.10}
+  - name: ping-r1
+    type: icmp
+    device: server
+    config: {destination: 10.100.0.10, rate: 1, auto_start: true}

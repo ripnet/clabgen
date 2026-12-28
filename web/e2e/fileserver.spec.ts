@@ -13,7 +13,15 @@ const files = (): Protocol => ({
     files: [{ path: "/ztp/provision.txt", template: true, content: 'download {\n    config "cf3:/ztp.cfg" {\n        primary-url "http://{server}/configs/{client_id}.cfg"\n    }\n}\n' }],
   },
   status: {
-    listening: ["http 80", "ftp 21"],
+    listening: ["http 80", "https 443", "ftp 21", "tftp 69"],
+    tls: {
+      subject: "CN=clabgen file server CA (files),O=clabgen",
+      sha256: "ad6fb04b79c8e93311a4554b1a5005662a1f11b87304fa454a22af75189db523",
+      not_after: "2099-12-31",
+      pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+      file: "/ca.pem",
+      crl_file: "/ca.crl",
+    },
     clients: [{ client: "192.0.2.100", client_id: "SRSIM", requests: 4, sent: 3, failed: 1, bytes: 66000, last: new Date().toISOString(), last_path: "/configs/SRSIM.cfg", last_result: "ok" }],
     files: [
       { path: "/ztp/provision.txt", source: "inline", size: 120, sized: false, template: true },
@@ -56,7 +64,7 @@ test("file server: clients by serial, files with checksums, transfers with fault
   await mockAgent(page, files(), () => undefined, { more: [dhcp] });
 
   await page.goto("./#/a/a1/protocols");
-  await expect(page.locator("tr", { hasText: "files" }).first()).toContainText("http 80 · ftp 21 · 1 client · last SRSIM (192.0.2.100) /configs/SRSIM.cfg ok");
+  await expect(page.locator("tr", { hasText: "files" }).first()).toContainText("http 80 · https 443 · ftp 21 · tftp 69 · 1 client · last SRSIM (192.0.2.100) /configs/SRSIM.cfg ok");
 
   await page.goto("./#/a/a1/p/files");
   await expect(page.getByRole("row", { name: /SRSIM \(192\.0\.2\.100\)/ }).first()).toContainText("64.5 KiB");
@@ -64,6 +72,10 @@ test("file server: clients by serial, files with checksums, transfers with fault
   await expect(img).toContainText("d8b2af1c85cd…");
   await expect(img).toContainText("first 1 not-found");
   await expect(page.getByRole("row", { name: /ftp \/images\/both\.tim/ })).toContainText("not-found (550)");
+  // HTTPS: the CA to trust, where it's served, its PEM to copy.
+  await expect(page.locator(".kv-row", { hasText: "CA" }).first()).toContainText("clabgen file server CA (files)");
+  await expect(page.locator(".kv-row", { hasText: "trust it" })).toContainText("served at /ca.pem, its CRL at /ca.crl");
+  await expect(page.getByRole("button", { name: "copy PEM" })).toBeVisible();
   // A template's size is each client's; a HEAD is a size asked for, not a file sent.
   await expect(page.getByRole("row", { name: /provision\.txt/ }).first()).toContainText("per client");
   await expect(page.getByRole("row", { name: /HEAD \/configs/ })).toContainText("size 71 B");
@@ -90,4 +102,30 @@ test("file server: a file's content is edited in a text area", async ({ page }) 
   const area = modal.locator("textarea.textarea").first();
   await expect(area).toBeVisible();
   await expect(area).toHaveValue(/primary-url "http:\/\/\{server\}\/configs\/\{client_id\}\.cfg"/);
+});
+
+test("NTP server: the time it gives, its faults, who asked", async ({ page }) => {
+  const ntp: Protocol = {
+    name: "ntp",
+    type: "ntp-server",
+    device: "srv",
+    state: "running",
+    config: { offset_ms: -3600000 },
+    status: {
+      time: "2026-12-28T10:00:00Z",
+      stratum: 1,
+      offset_ms: -3600000,
+      clients: [{ client: "10.127.0.100", requests: 5, answered: 4, version: 4, last: new Date().toISOString() }],
+      counters: { rx_request: 5, tx_reply: 4 },
+    },
+  };
+  await mockAgent(page, ntp, () => undefined);
+  await page.goto("./#/a/a1/protocols");
+  await expect(page.locator("tr", { hasText: "ntp-server" }).first()).toContainText("stratum 1 · 1.0 h behind · 1 client");
+  await page.goto("./#/a/a1/p/ntp");
+  await expect(page.locator(".kv-row", { hasText: "time given" })).toContainText("2026-12-28 10:00:00 UTC");
+  await expect(page.locator(".kv-row", { hasText: "faults" })).toContainText("1.0 h behind");
+  const row = page.getByRole("row", { name: /10\.127\.0\.100/ });
+  await expect(row).toContainText("NTPv4");
+  await expect(row.locator("td").nth(2)).toHaveText("4");
 });

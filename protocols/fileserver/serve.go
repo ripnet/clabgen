@@ -61,12 +61,14 @@ func (cfg *Config) vars(c client) map[string]string {
 		host = "[" + host + "]"
 	}
 	v := map[string]string{
-		"client_ip": c.addr.String(),
-		"client_id": c.id(),
-		"server_ip": c.local.Addr().String(),
-		"server":    host,
-		"http_port": strconv.Itoa(int(cfg.HTTPPort)),
-		"ftp_port":  strconv.Itoa(int(cfg.FTPPort)),
+		"client_ip":  c.addr.String(),
+		"client_id":  c.id(),
+		"server_ip":  c.local.Addr().String(),
+		"server":     host,
+		"http_port":  strconv.Itoa(int(cfg.HTTPPort)),
+		"ftp_port":   strconv.Itoa(int(cfg.FTPPort)),
+		"https_port": strconv.Itoa(int(cfg.httpsPort())),
+		"tftp_port":  strconv.Itoa(int(cfg.tftpPort())),
 	}
 	if c.leased {
 		v["mac"], v["hostname"], v["vendor_class"], v["user_class"] = c.lease.MAC, c.lease.Hostname, c.lease.VendorClass, c.lease.UserClass
@@ -114,7 +116,7 @@ var errNotFound = errors.New("not found")
 // inside templates.
 func (s *server) resolve(cfg *Config, c client, req string, depth int) (*item, error) {
 	req = cleanPath(req)
-	vars := cfg.vars(c)
+	vars := s.varsFor(cfg, c)
 	for _, f := range cfg.Files {
 		fp, ok := s.renderPath(cfg, c, vars, f.Path, depth)
 		if !ok || cleanPath(fp) != req {
@@ -152,12 +154,42 @@ func (s *server) resolve(cfg *Config, c client, req string, depth int) (*item, e
 		}
 		return it, it.stat()
 	}
+	if ca := s.caPEM(); ca != nil {
+		switch req {
+		case cfg.caFile():
+			return &item{path: req, data: ca, size: int64(len(ca)), faults: cfg.Faults}, nil
+		case cfg.crlFile():
+			crl := s.tls.crlDER
+			return &item{path: req, data: crl, size: int64(len(crl)), faults: cfg.Faults}, nil
+		}
+	}
 	p, ok := inDir(cfg.Dir, req)
 	if !ok {
 		return nil, errNotFound
 	}
 	it := &item{path: req, file: p, faults: cfg.Faults}
 	return it, it.stat()
+}
+
+// varsFor is cfg.vars with the CA's: {ca_pem} (its certificate, to put in
+// a config as a trust anchor), {ca_sha256} and {ca_file}.
+func (s *server) varsFor(cfg *Config, c client) map[string]string {
+	v := cfg.vars(c)
+	if ca := s.caPEM(); ca != nil {
+		v["ca_pem"] = strings.TrimRight(string(ca), "\n")
+		v["ca_sha256"] = s.tls.caSHA256()
+		v["ca_file"] = cfg.caFile()
+		v["crl_file"] = cfg.crlFile()
+	}
+	return v
+}
+
+// caPEM is the CA's certificate, nil without one.
+func (s *server) caPEM() []byte {
+	if s.tls == nil || s.tls.own != nil {
+		return nil
+	}
+	return s.tls.caPEM
 }
 
 func notFound(err error) error {
@@ -462,6 +494,20 @@ func (s *server) files(cfg Config) []FileStatus {
 			}
 		}
 		out = append(out, fs)
+	}
+	if ca := s.caPEM(); ca != nil {
+		for _, g := range []struct {
+			path, source string
+			data         []byte
+		}{{cfg.caFile(), "generated CA", ca}, {cfg.crlFile(), "generated CRL", s.tls.crlDER}} {
+			if listed[g.path] {
+				continue
+			}
+			fs := FileStatus{Path: g.path, Source: g.source, Size: int64(len(g.data)), Sized: true}
+			fs.SHA256, _ = s.digest(&item{data: g.data}, "sha256")
+			fs.MD5, _ = s.digest(&item{data: g.data}, "md5")
+			out = append(out, fs)
+		}
 	}
 	if cfg.Dir == "" {
 		return out

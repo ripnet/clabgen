@@ -43,8 +43,18 @@ type ClientStatus = {
   last_path: string;
   last_result: string;
 };
+type CA = {
+  subject: string;
+  sha256: string;
+  not_after: string;
+  pem?: string;
+  file?: string;
+  crl_file?: string;
+  own?: boolean;
+};
 type Status = {
   listening?: string[];
+  tls?: CA;
   paused?: boolean;
   paused_for_s?: number;
   files?: FileStatus[];
@@ -96,6 +106,49 @@ function Hash({ value }: { value?: string }) {
   );
 }
 
+// The HTTPS certificate: the generated CA to trust (copy it, or fetch it
+// from where it's served), or the certificate from files.
+function TLS({ ca }: { ca: CA }) {
+  const toast = useToast();
+  return (
+    <>
+      <div className="kv-row">
+        <dt>{ca.own ? "certificate" : "CA"}</dt>
+        <dd className="mono">
+          {ca.subject}
+          <div className="muted">valid until {ca.not_after}</div>
+        </dd>
+      </div>
+      <div className="kv-row">
+        <dt>sha256</dt>
+        <dd>
+          <Hash value={ca.sha256} />
+        </dd>
+      </div>
+      {ca.pem && (
+        <div className="kv-row">
+          <dt>trust it</dt>
+          <dd>
+            served at <span className="mono">{ca.file}</span>
+            {ca.crl_file && (
+              <>
+                , its CRL at <span className="mono">{ca.crl_file}</span>
+              </>
+            )}{" "}
+            <button
+              type="button"
+              className="link"
+              onClick={async () => ((await copyText(ca.pem!)) ? toast("ok", "CA certificate copied") : toast("error", "Copy failed"))}
+            >
+              copy PEM
+            </button>
+          </dd>
+        </div>
+      )}
+    </>
+  );
+}
+
 function Status({ status }: { status: JsonObject }) {
   const s = as(status);
   const clients = s.clients ?? [];
@@ -109,6 +162,7 @@ function Status({ status }: { status: JsonObject }) {
           <dt>serving</dt>
           <dd className="mono">{(s.listening ?? []).join(" · ")}</dd>
         </div>
+        {s.tls && <TLS ca={s.tls} />}
       </dl>
       <h4>Clients ({clients.length})</h4>
       {clients.length > 0 && (
@@ -238,8 +292,8 @@ registerView("file-server", {
   summary,
   Status,
   applyNote: inPlaceNote(
-    ["dir", "files", "vars", "clients", "users", "delay_ms", "rate_kbps", "fail", "fail_first", "truncate_at", "corrupt"],
+    ["dir", "files", "vars", "clients", "users", "ca_file", "crl_file", "tls_names", "tls_fault", "delay_ms", "rate_kbps", "fail", "fail_first", "truncate_at", "corrupt"],
     {},
-    "Files, variables and faults apply in place: the transfer log and counters stay.",
+    "Files, variables and faults (the certificate's too) apply in place: the transfer log and counters stay.",
   ),
 });

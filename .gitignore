@@ -15,3 +15,4 @@ python/dist/
 /site/
 web/src/**/*.js
 web/tsconfig.tsbuildinfo
+examples/provisioning/ca/

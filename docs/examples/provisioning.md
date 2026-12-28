@@ -13,7 +13,9 @@ What it shows:
   serial number, with its checksum in the provisioning file;
 - every file the router fetched, and when;
 - a ping to the router's provisioned address, lost until it runs its new
-  config.
+  config;
+- the same [over HTTPS](#over-https), from the server's own CA, with an
+  NTP server for the router's clock.
 
 The lab is in [`examples/provisioning`](../../examples/provisioning).
 
@@ -176,6 +178,8 @@ Things SR OS is particular about, found the hard way:
 - **A config loads whole or not at all.** One line SR OS refuses at boot,
   and it boots its default config instead. A plaintext password it finds
   too simple is enough, so `r1.cfg` has a hashed one.
+- **SSH needs its cipher and MAC lists.** A config without them leaves SSH
+  offering none, and nobody can log in: `r1.cfg` has the default config's.
 
 ## What to look at
 
@@ -221,3 +225,70 @@ To see what the router does when its server misbehaves, give a file
 [faults](../file-server.md#faults) and run ZTP again: `fail_first: 2` on
 the config, or `corrupt: true`, which the checksum catches. Then
 `./start-ztp.sh` again.
+
+## Over HTTPS
+
+[`server-https.yml`](../../examples/provisioning/server-https.yml) is the
+same server, with r1's config fetched over HTTPS. To run it, set the
+server's scenario to it in `provisioning.clab.yml` before deploying
+(`CLABGEN_SCENARIO: server-https.yml`), then `./start-ztp.sh` as before.
+
+Three things change:
+
+- **An NTP server**, and the lease names it (`ntp`, option 42). SR OS won't
+  download anything until its clock is set, so it can check the server's
+  certificate: its log says `Waiting for system time` until then. ntpd
+  sets a clock that's well off only after a few minutes of answers, so
+  provisioning takes three or four minutes longer.
+- **The CA**: the file server makes one (kept in `ca/` in the topology
+  folder, so it's the same after a restart) and serves it at `/ca.pem`,
+  with its CRL at `/ca.crl`.
+- **The provisioning file** has r1 download the CA and its CRL and trust
+  them (an `import` block with a `trust-anchor`), then fetch its config
+  over HTTPS from that trust anchor. Without the CRL, SR OS refuses the
+  server's certificate.
+
+```
+import {
+    trust-anchor CLABGEN {
+        cert "cf3:/ca.pem" {
+            format pem
+            primary-url "http://{server}{ca_file}"
+        }
+        crl "cf3:/ca.crl" {
+            format der
+            primary-url "http://{server}{crl_file}"
+        }
+    }
+}
+download {
+    config "cf3:/ztp.cfg" {
+        primary-url "https://{server}/configs/{client_id}.cfg"
+        primary-trust-anchor CLABGEN
+        verification {
+            hash-algorithm sha256
+            hash-value "{sha256:/configs/{client_id}.cfg}"
+        }
+    }
+}
+```
+
+The file server's page has the CA, where it and its CRL are served, and
+the HTTPS transfer of r1's config:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/examples/provisioning-https-files-dark.png">
+  <img alt="The file server's page: serving http 80, https 443, ftp 21; the CA, its fingerprint, valid until 2099-12-31, served at /ca.pem and its CRL at /ca.crl; transfers of /ztp/provision.txt, /ca.pem and /ca.crl over HTTP, then /configs/vSIM.cfg over HTTPS" src="../images/examples/provisioning-https-files.png">
+</picture>
+
+The NTP server's page has r1 asking for the time:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/examples/provisioning-ntp-dark.png">
+  <img alt="The NTP server's page: the time it gives, stratum 1, and client 10.127.0.100 with its requests all answered, NTPv4" src="../images/examples/provisioning-ntp.png">
+</picture>
+
+With `tls_fault` set on the file server (`expired`, `wrong-name`,
+`untrusted` or `revoked`), r1 refuses the certificate every time, logs
+`HTTPS handshake failed (certificate verify failed)`, and tries ZTP again
+a minute or so later: clear the fault and the next try goes through.

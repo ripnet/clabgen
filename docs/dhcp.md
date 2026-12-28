@@ -209,7 +209,7 @@ For routers that provision themselves (see the [file server](file-server.md#zero
 | Setting | |
 |---|---|
 | `boot_file` (DHCPv4 pool) | option 67: the provisioning file's URL, e.g. `http://192.0.2.1/ztp/provision.txt` |
-| `ntp` (DHCPv4 pool) | option 42: NTP servers (HTTPS downloads need the time) |
+| `ntp` (DHCPv4 pool) | option 42: NTP servers. SR OS waits for the time before it downloads over HTTPS: an [NTP server](ntp.md) on the agent gives it |
 | `boot_file_url` (DHCPv6 pool) | option 59, the same for DHCPv6 |
 | `router_advertisements` (DHCPv6 server) | router advertisements on the server's link: the device as default router (`router_lifetime`, 1800 s), the M and O flags, the pools' links on-link. Clients that take their default route only from RAs (SR OS in ZTP) need them |
 | `lease_time: 4294967295` | an infinite lease, as SR OS asks for (shown as "never") |

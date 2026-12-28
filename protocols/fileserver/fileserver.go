@@ -1,4 +1,5 @@
-// Package fileserver serves files from a device over HTTP and FTP: what a
+// Package fileserver serves files from a device over HTTP, HTTPS, FTP and
+// TFTP: what a
 // router fetches in zero touch provisioning (a provisioning file, its
 // config, images) or any other transfer a lab needs. Files are written in
 // the scenario or read from a folder in the container; placeholders fill
@@ -9,7 +10,9 @@
 package fileserver
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -57,7 +60,7 @@ type File struct {
 	Path     string `json:"path" jsonschema:"required" jsonschema_description:"Where it's served, e.g. /ztp/provision.txt (URL path; FTP path from the root). Placeholders such as {client_id} make it per client"`
 	Content  string `json:"content,omitempty" jsonschema:"description=Its content" jsonschema_extras:"x-multiline=true"`
 	Source   string `json:"source,omitempty" jsonschema_description:"Or a file in the agent's container to serve, e.g. /clab/ztp/sr1.cfg (bind-mount it); placeholders allowed. Without content and source: the file at path in dir"`
-	Template bool   `json:"template,omitempty" jsonschema_description:"Fill in placeholders in its content per client: {client_id}, {client_ip}, {mac}, {hostname}, {vendor_class}, {user_class}, {server_ip}, {server}, {http_port}, {ftp_port}, variables, and {sha256:/path}, {md5:/path}, {size:/path} of another served file"`
+	Template bool   `json:"template,omitempty" jsonschema_description:"Fill in placeholders in its content per client: {client_id}, {client_ip}, {mac}, {hostname}, {vendor_class}, {user_class}, {server_ip}, {server}, {http_port}, {https_port}, {ftp_port}, {tftp_port}, {ca_pem}, {ca_sha256}, {ca_file}, {crl_file}, variables, and {sha256:/path}, {md5:/path}, {size:/path} of another served file"`
 	Faults
 }
 
@@ -81,6 +84,20 @@ type Config struct {
 	FTPPort  uint16 `json:"ftp_port,omitempty" jsonschema:"minimum=1,description=FTP control port" jsonschema_extras:"x-show-if=ftp=true"`
 	Users    []User `json:"users,omitempty" jsonschema_description:"FTP logins. Default: any user name and password is accepted" jsonschema_extras:"x-show-if=ftp=true,x-advanced=true"`
 
+	HTTPS     bool     `json:"https,omitempty" jsonschema_description:"Serve over HTTPS too. Without cert and key: from a CA the server makes when it starts (fetch it from ca_file to trust it)"`
+	HTTPSPort uint16   `json:"https_port,omitempty" jsonschema:"minimum=1,description=HTTPS port. Default 443" jsonschema_extras:"x-show-if=https=true"`
+	CAFile    string   `json:"ca_file,omitempty" jsonschema_description:"Where the generated CA's certificate (PEM) is served, over every protocol: what a client fetches to trust the server. Default /ca.pem" jsonschema_extras:"x-show-if=https=true"`
+	CRLFile   string   `json:"crl_file,omitempty" jsonschema_description:"Where the generated CA's CRL (DER) is served: SR OS wants it with the trust anchor. Default /ca.crl" jsonschema_extras:"x-show-if=https=true"`
+	CACert    string   `json:"ca_cert,omitempty" jsonschema_description:"Keep the CA in this PEM file (with ca_key), e.g. /clab/ztp/ca.pem: used if it's there, else made and saved there. Without it a new CA is made each time the server starts, and a router that trusts the old one won't trust the new" jsonschema_extras:"x-show-if=https=true"`
+	CAKey     string   `json:"ca_key,omitempty" jsonschema:"description=The CA's private key (PEM file)" jsonschema_extras:"x-show-if=https=true"`
+	Cert      string   `json:"cert,omitempty" jsonschema_description:"Or a certificate of your own: a PEM file in the agent's container (chain included); with key" jsonschema_extras:"x-show-if=https=true,x-advanced=true"`
+	Key       string   `json:"key,omitempty" jsonschema:"description=Its private key (PEM file)" jsonschema_extras:"x-show-if=https=true,x-advanced=true"`
+	TLSNames  []string `json:"tls_names,omitempty" jsonschema_description:"Host names to put in the generated certificate as well as the address connected to (for URLs by name)" jsonschema_extras:"x-show-if=https=true,x-advanced=true"`
+	TLSFault  string   `json:"tls_fault,omitempty" jsonschema:"enum=,enum=expired,enum=wrong-name,enum=untrusted,enum=revoked" jsonschema_description:"Show clients a bad certificate: expired (valid in 2000 only), wrong-name (for another name), untrusted (self-signed, not from the CA), revoked (on the CA's CRL). The client should refuse it" jsonschema_extras:"x-show-if=https=true,x-group=Faults"`
+
+	TFTP     bool   `json:"tftp,omitempty" jsonschema_description:"Serve over TFTP too (read only; blksize, tsize and timeout options)"`
+	TFTPPort uint16 `json:"tftp_port,omitempty" jsonschema:"minimum=1,description=TFTP port. Default 69" jsonschema_extras:"x-show-if=tftp=true"`
+
 	Dir     string            `json:"dir,omitempty" jsonschema_description:"Serve the files in this folder of the agent's container (e.g. /clab/ztp: the topology folder is mounted at /clab), under the root"`
 	Files   []File            `json:"files,omitempty" jsonschema_description:"Files written here or from elsewhere in the container, and per-file faults (an entry with only a path and faults changes how that file of dir is served)" jsonschema_extras:"x-summary={path}[ · {source}]"`
 	Vars    map[string]string `json:"vars,omitempty" jsonschema_description:"Variables for templates, for every client" jsonschema_extras:"x-advanced=true"`
@@ -89,14 +106,50 @@ type Config struct {
 }
 
 func (c *Config) Validate() error {
-	if !c.HTTP && !c.FTP {
-		return errors.New("serve over http, ftp or both")
+	if !c.HTTP && !c.FTP && !c.HTTPS && !c.TFTP {
+		return errors.New("serve over http, https, ftp or tftp")
 	}
 	if c.HTTP && c.HTTPPort == 0 || c.FTP && c.FTPPort == 0 {
 		return errors.New("ports must be 1-65535")
 	}
-	if c.HTTP && c.FTP && c.HTTPPort == c.FTPPort {
-		return errors.New("http_port and ftp_port are the same")
+	tcp := map[uint16]string{}
+	for _, p := range []struct {
+		on   bool
+		port uint16
+		name string
+	}{{c.HTTP, c.HTTPPort, "http_port"}, {c.FTP, c.FTPPort, "ftp_port"}, {c.HTTPS, c.httpsPort(), "https_port"}} {
+		if !p.on {
+			continue
+		}
+		if other, ok := tcp[p.port]; ok {
+			return fmt.Errorf("%s and %s are the same", other, p.name)
+		}
+		tcp[p.port] = p.name
+	}
+	if (c.Cert == "") != (c.Key == "") {
+		return errors.New("give cert and key together")
+	}
+	if (c.CACert == "") != (c.CAKey == "") {
+		return errors.New("give ca_cert and ca_key together")
+	}
+	if c.CACert != "" && c.Cert != "" {
+		return errors.New("give a CA (ca_cert, ca_key) or a certificate (cert, key), not both")
+	}
+	for _, f := range []string{c.CACert, c.CAKey, c.Cert, c.Key} {
+		if f != "" && !path.IsAbs(f) {
+			return fmt.Errorf("%s: must be an absolute path", f)
+		}
+	}
+	switch c.TLSFault {
+	case "", tlsExpired, tlsWrongName, tlsUntrusted, tlsRevoked:
+	default:
+		return errors.New("tls_fault must be expired, wrong-name, untrusted or revoked")
+	}
+	if c.TLSFault != "" && c.Cert != "" {
+		return errors.New("tls_fault needs the generated certificate (no cert and key)")
+	}
+	if c.CAFile != "" && !strings.HasPrefix(c.CAFile, "/") || c.CRLFile != "" && !strings.HasPrefix(c.CRLFile, "/") {
+		return errors.New("ca_file and crl_file must start with /")
 	}
 	if c.Dir != "" && !path.IsAbs(c.Dir) {
 		return errors.New("dir must be an absolute path")
@@ -149,12 +202,17 @@ type serverType struct{}
 
 func (serverType) Name() string { return TypeName }
 func (serverType) Description() string {
-	return "File server (HTTP, FTP): provisioning files, configs and images for zero touch provisioning, per client, with faults"
+	return "File server (HTTP, HTTPS, FTP, TFTP): provisioning files, configs and images for zero touch provisioning, per client, with faults"
 }
 func (serverType) NewConfig() any {
 	return &Config{HTTP: true, HTTPPort: 80, FTP: true, FTPPort: 21}
 }
-func (serverType) EtherTypes() []uint16 { return nil }
+func (serverType) EtherTypes() []uint16 { return []uint16{pkt.EtherTypeIPv4, pkt.EtherTypeIPv6} }
+
+func (c *Config) httpsPort() uint16 { return cmp.Or(c.HTTPSPort, 443) }
+func (c *Config) tftpPort() uint16  { return cmp.Or(c.TFTPPort, 69) }
+func (c *Config) caFile() string    { return cleanPath(cmp.Or(c.CAFile, "/ca.pem")) }
+func (c *Config) crlFile() string   { return cleanPath(cmp.Or(c.CRLFile, "/ca.crl")) }
 func (serverType) Actions() []protocol.Action {
 	return []protocol.Action{
 		{Name: "pause", Description: "Refuse every request (a server in trouble) until resume", NewArgs: func() any { return &PauseArgs{} }},
@@ -196,6 +254,9 @@ type server struct {
 	counters    map[string]uint64
 	pausedUntil time.Time
 	hashes      map[string]hashEntry
+
+	tls   *tlsState            // with https
+	tftpX map[uint16]*tftpXfer // transfers by the server's port
 }
 
 func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
@@ -204,7 +265,14 @@ func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
 		return nil, errors.New("the device has no IP stack")
 	}
 	s := &server{env: env, stop: make(chan struct{}), cfg: cfg, conns: map[net.Conn]struct{}{}, failed: map[string]uint32{},
-		counters: map[string]uint64{}, hashes: map[string]hashEntry{}}
+		counters: map[string]uint64{}, hashes: map[string]hashEntry{}, tftpX: map[uint16]*tftpXfer{}}
+	if cfg.HTTPS {
+		t, err := newTLS(&cfg, env.InstanceName())
+		if err != nil {
+			return nil, err
+		}
+		s.tls = t
+	}
 	listen := func(port uint16, serve func(net.Listener)) error {
 		for _, v6 := range []bool{false, true} {
 			l, err := env.IP().ListenTCP(netip.Addr{}, port, v6, 64)
@@ -227,6 +295,10 @@ func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
 	if err == nil && cfg.FTP {
 		err = listen(cfg.FTPPort, s.serveFTP)
 	}
+	if err == nil && cfg.HTTPS {
+		tc := s.tlsConfig()
+		err = listen(cfg.httpsPort(), func(l net.Listener) { s.serveHTTP(tls.NewListener(l, tc)) })
+	}
 	if err != nil {
 		s.Stop()
 		return nil, err
@@ -241,14 +313,14 @@ func (s *server) Reconfigure(c any) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.cfg
-	if cfg.HTTP != old.HTTP || cfg.HTTPPort != old.HTTPPort || cfg.FTP != old.FTP || cfg.FTPPort != old.FTPPort {
+	if cfg.HTTP != old.HTTP || cfg.HTTPPort != old.HTTPPort || cfg.FTP != old.FTP || cfg.FTPPort != old.FTPPort ||
+		cfg.HTTPS != old.HTTPS || cfg.httpsPort() != old.httpsPort() || cfg.Cert != old.Cert || cfg.Key != old.Key || cfg.CACert != old.CACert || cfg.CAKey != old.CAKey ||
+		cfg.TFTP != old.TFTP || cfg.tftpPort() != old.tftpPort() {
 		return false
 	}
 	s.cfg = cfg
 	return true
 }
-
-func (s *server) HandleRx(*pkt.Frame) {}
 
 func (s *server) Stop() {
 	select {
@@ -390,6 +462,7 @@ type ClientStatus struct {
 // Status is a file server's status.
 type Status struct {
 	Listening []string          `json:"listening"`
+	TLS       *CAStatus         `json:"tls,omitempty"`
 	Paused    bool              `json:"paused,omitempty"`
 	PausedS   float64           `json:"paused_for_s,omitempty"`
 	Files     []FileStatus      `json:"files,omitempty"`
@@ -416,8 +489,18 @@ func (s *server) status(full bool) Status {
 	if cfg.HTTP {
 		st.Listening = append(st.Listening, fmt.Sprintf("http %d", cfg.HTTPPort))
 	}
+	if cfg.HTTPS {
+		st.Listening = append(st.Listening, fmt.Sprintf("https %d", cfg.httpsPort()))
+		if s.tls != nil {
+			st.TLS = s.tls.status(&cfg)
+
+		}
+	}
 	if cfg.FTP {
 		st.Listening = append(st.Listening, fmt.Sprintf("ftp %d", cfg.FTPPort))
+	}
+	if cfg.TFTP {
+		st.Listening = append(st.Listening, fmt.Sprintf("tftp %d", cfg.tftpPort()))
 	}
 	byClient := map[string]*ClientStatus{}
 	for _, t := range transfers {

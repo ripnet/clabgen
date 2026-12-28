@@ -419,7 +419,7 @@ func (f *ftpSess) list(names bool, arg string) bool {
 	var lines []string
 	seen := map[string]bool{}
 	for _, fs := range f.s.files(cfg) {
-		rp, ok := f.s.renderPath(&cfg, f.cl, cfg.vars(f.cl), fs.Path, 0)
+		rp, ok := f.s.renderPath(&cfg, f.cl, f.s.varsFor(&cfg, f.cl), fs.Path, 0)
 		if !ok {
 			continue
 		}
