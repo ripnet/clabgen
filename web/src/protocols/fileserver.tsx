@@ -52,8 +52,35 @@ type CA = {
   crl_file?: string;
   own?: boolean;
 };
+type ZTPStep = {
+  step: string;
+  dest?: string;
+  path?: string;
+  state: string;
+  result?: string;
+  protocol?: string;
+  time?: string;
+};
+type ZTPClient = {
+  client_id: string;
+  client?: string;
+  vendor_class?: string;
+  user_class?: string;
+  state: string;
+  attempt: number;
+  previous?: string;
+  completed?: number;
+  started?: string;
+  done?: string;
+  duration_s?: number;
+  last?: string;
+  lease_state?: string;
+  note?: string;
+  steps: ZTPStep[];
+};
 type Status = {
   listening?: string[];
+  ztp?: ZTPClient[];
   tls?: CA;
   paused?: boolean;
   paused_for_s?: number;
@@ -81,10 +108,23 @@ function agoText(iso: string): string {
 
 const who = (c: { client: string; client_id?: string }) => (c.client_id && c.client_id !== c.client ? `${c.client_id} (${c.client})` : c.client);
 
+// ztpCounts sums up the routers in ZTP by state, e.g. "ZTP 2 done · 1 failed".
+function ztpCounts(z: ZTPClient[]): string {
+  const n: Record<string, number> = {};
+  for (const c of z) n[c.state] = (n[c.state] ?? 0) + 1;
+  const order = ["done", "provisioning", "leased", "failed"];
+  const words: Record<string, string> = { done: "done", provisioning: "provisioning", leased: "leased", failed: "failed" };
+  return "ZTP " + order.filter((k) => n[k]).map((k) => `${n[k]} ${words[k]}`).join(" · ");
+}
+
 function summary(st: JsonObject): Summary {
   const s = as(st);
   const on = (s.listening ?? []).join(" · ");
   if (s.paused) return { health: "warn", text: `paused · ${on}` };
+  if (s.ztp?.length) {
+    const failed = s.ztp.some((c) => c.state === "failed");
+    return { health: failed ? "warn" : "ok", text: `${on} · ${ztpCounts(s.ztp)}` };
+  }
   const last = s.clients?.[0];
   if (!last) return { health: "ok", text: `${on} · no requests yet` };
   const text = `${on} · ${s.clients!.length} client${s.clients!.length === 1 ? "" : "s"} · last ${who(last)} ${last.last_path} ${last.last_result}`;
@@ -103,6 +143,75 @@ function Hash({ value }: { value?: string }) {
     >
       {value.slice(0, 12)}…
     </button>
+  );
+}
+
+function durText(s: number): string {
+  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
+  const m = Math.floor(s / 60);
+  return `${m} min ${Math.round(s - m * 60)} s`;
+}
+
+const stepIcon: Record<string, string> = { ok: "✓", failed: "✗", waiting: "…", elsewhere: "↗" };
+const stepName: Record<string, string> = { lease: "lease", provisioning: "provisioning file" };
+const statePill: Record<string, string> = { done: "pill pill-ok", failed: "pill pill-bad", provisioning: "pill pill-on", leased: "pill" };
+
+// ZTP: each router in zero touch provisioning, its steps from the lease to
+// the last file its provisioning file names, with times from its start.
+function ZTP({ routers }: { routers: ZTPClient[] }) {
+  const since = (iso?: string, from?: string) => (iso && from ? `+${durText(Math.max(0, (new Date(iso).getTime() - new Date(from).getTime()) / 1000))}` : "");
+  return (
+    <div className="ztp-list">
+      {routers.map((c) => {
+        const running = c.state === "provisioning" || c.state === "leased";
+        const took = c.duration_s ?? (running && c.started ? (Date.now() - new Date(c.started).getTime()) / 1000 : undefined);
+        return (
+          <div className="ztp" key={c.client_id}>
+            <div className="ztp-head">
+              <span className="ztp-id">{c.client_id}</span>
+              {c.client && <span className="mono muted">{c.client}</span>}
+              {c.vendor_class && <span className="muted">{c.vendor_class}</span>}
+              <span className={statePill[c.state] ?? "pill"}>{c.state}</span>
+              <span className="muted">attempt {c.attempt}</span>
+              {took !== undefined && (
+                <span className="muted">
+                  {c.state === "done" ? "provisioned in" : "for"} {durText(took)}
+                </span>
+              )}
+            </div>
+            <div className="ztp-steps">
+              {c.steps.map((st, i) => (
+                <div key={i} style={{ display: "contents" }}>
+                  {i > 0 && <span className="ztp-arrow">→</span>}
+                  <div className={`ztp-step ztp-step-${st.state}`} title={st.result}>
+                    <div>
+                      {stepIcon[st.state] ?? ""} {stepName[st.step] ?? st.step}
+                      {st.time && <span className="muted"> {st.step === "lease" ? new Date(st.time).toLocaleTimeString() : since(st.time, c.started)}</span>}
+                    </div>
+                    {st.dest && <div className="mono">{st.dest}</div>}
+                    {st.path && (
+                      <div className="mono muted">
+                        {st.protocol ? `${st.protocol} ` : ""}
+                        {st.path}
+                      </div>
+                    )}
+                    {st.state === "failed" && st.result && <div className="warn-text">{st.result}</div>}
+                    {st.state === "elsewhere" && <div className="muted">from another server</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {c.note && <div className={`ztp-note ${c.state === "failed" ? "warn-text" : "muted"}`}>{c.note}</div>}
+            {c.previous && (
+              <div className="ztp-note muted">
+                attempt {c.attempt - 1}: {c.previous}
+                {c.completed ? ` · ${c.completed} completed in all` : ""}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -164,6 +273,12 @@ function Status({ status }: { status: JsonObject }) {
         </div>
         {s.tls && <TLS ca={s.tls} />}
       </dl>
+      {(s.ztp?.length ?? 0) > 0 && (
+        <>
+          <h4>Zero touch provisioning ({s.ztp!.length})</h4>
+          <ZTP routers={s.ztp!} />
+        </>
+      )}
       <h4>Clients ({clients.length})</h4>
       {clients.length > 0 && (
         <div className="table-wrap">
@@ -259,7 +374,7 @@ function Status({ status }: { status: JsonObject }) {
                   <td className="mono">{who(t)}</td>
                   <td className="mono">
                     {t.protocol} {t.method && <span className="muted">{t.method} </span>}
-                    {t.path}
+                    {t.path || <span className="muted">(TLS handshake)</span>}
                   </td>
                   <td className={t.result === "ok" ? "" : "warn-text"} title={t.error}>
                     {t.result}

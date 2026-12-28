@@ -260,7 +260,7 @@
     },
     {
      "name": "clear",
-     "description": "Forget the transfers, the counters and how often each file failed (fail_first starts over)",
+     "description": "Forget the transfers, the counters, the provisioning progress and how often each file failed (fail_first starts over)",
      "argsSchema": "{}"
     }
    ],

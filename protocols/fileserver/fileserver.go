@@ -217,7 +217,7 @@ func (serverType) Actions() []protocol.Action {
 	return []protocol.Action{
 		{Name: "pause", Description: "Refuse every request (a server in trouble) until resume", NewArgs: func() any { return &PauseArgs{} }},
 		{Name: "resume", Description: "Serve again"},
-		{Name: "clear", Description: "Forget the transfers, the counters and how often each file failed (fail_first starts over)"},
+		{Name: "clear", Description: "Forget the transfers, the counters, the provisioning progress and how often each file failed (fail_first starts over)"},
 	}
 }
 
@@ -238,6 +238,8 @@ type Transfer struct {
 	DurationMS float64   `json:"duration_ms"`
 	Fault      string    `json:"fault,omitempty"`
 	Error      string    `json:"error,omitempty"`
+
+	prov []ztpEntry // a provisioning file sent: the files it names
 }
 
 type server struct {
@@ -257,6 +259,8 @@ type server struct {
 
 	tls   *tlsState            // with https
 	tftpX map[uint16]*tftpXfer // transfers by the server's port
+
+	ztp map[string]*ztpProgress // by client ID (or address)
 }
 
 func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
@@ -265,7 +269,8 @@ func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
 		return nil, errors.New("the device has no IP stack")
 	}
 	s := &server{env: env, stop: make(chan struct{}), cfg: cfg, conns: map[net.Conn]struct{}{}, failed: map[string]uint32{},
-		counters: map[string]uint64{}, hashes: map[string]hashEntry{}, tftpX: map[uint16]*tftpXfer{}}
+		counters: map[string]uint64{}, hashes: map[string]hashEntry{}, tftpX: map[uint16]*tftpXfer{},
+		ztp: map[string]*ztpProgress{}}
 	if cfg.HTTPS {
 		t, err := newTLS(&cfg, env.InstanceName())
 		if err != nil {
@@ -389,7 +394,11 @@ func (s *server) record(t Transfer) {
 	default:
 		s.counters["failed"]++
 	}
+	events := s.ztpTrack(t)
 	s.mu.Unlock()
+	for _, e := range events {
+		s.env.Emit(e.kind, e.msg, e.data)
+	}
 	if head {
 		return
 	}
@@ -425,7 +434,7 @@ func (s *server) Action(_ context.Context, name string, args any) (any, error) {
 		s.env.Emit("resumed", "serving again", nil)
 	case "clear":
 		s.mu.Lock()
-		s.transfers, s.failed, s.counters = nil, map[string]uint32{}, map[string]uint64{}
+		s.transfers, s.failed, s.counters, s.ztp = nil, map[string]uint32{}, map[string]uint64{}, map[string]*ztpProgress{}
 		s.mu.Unlock()
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
@@ -462,6 +471,7 @@ type ClientStatus struct {
 // Status is a file server's status.
 type Status struct {
 	Listening []string          `json:"listening"`
+	ZTP       []ZTPClient       `json:"ztp,omitempty"` // routers in zero touch provisioning
 	TLS       *CAStatus         `json:"tls,omitempty"`
 	Paused    bool              `json:"paused,omitempty"`
 	PausedS   float64           `json:"paused_for_s,omitempty"`
@@ -527,6 +537,7 @@ func (s *server) status(full bool) Status {
 		st.Clients = append(st.Clients, *c)
 	}
 	sort.Slice(st.Clients, func(i, j int) bool { return st.Clients[i].Last.After(st.Clients[j].Last) })
+	st.ZTP = s.ztpStatus()
 	if !full {
 		return st
 	}

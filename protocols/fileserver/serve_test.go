@@ -2,6 +2,7 @@ package fileserver
 
 import (
 	"crypto/x509"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -190,5 +191,55 @@ func TestCRL(t *testing.T) {
 	}
 	if revoked("") || !revoked("revoked") {
 		t.Fatal("the CRL revokes the wrong certificate")
+	}
+}
+
+// A provisioning file's files, in order: the trust anchor's cert and crl,
+// then the downloads, each with its URLs; anything else isn't one.
+func TestParseProvisioning(t *testing.T) {
+	prov := `# a comment
+set { timeout { minutes 30 } }
+import {
+    trust-anchor CLABGEN {
+        cert "cf3:/ca.pem" {
+            format pem
+            primary-url "http://192.0.2.1/ca.pem"
+        }
+        crl "cf3:/ca.crl" { format der; primary-url http://192.0.2.1/ca.crl }
+    }
+}
+download {
+    config "cf3:/ztp.cfg" {
+        primary-url "https://192.0.2.1/configs/SRSIM.cfg"
+        secondary-url "ftp://ztp:ztp@192.0.2.1/./configs/SRSIM.cfg"
+        primary-trust-anchor CLABGEN
+        verification { hash-algorithm sha256; hash-value "ab{c}d" }
+    }
+    image "cf3:/both.tim" {
+        primary-url "http://198.51.100.9/both.tim"
+    }
+}
+bof { primary-config cf3:/ztp.cfg }
+`
+	got := parseProvisioning([]byte(prov))
+	want := []ztpEntry{
+		{"cert", "cf3:/ca.pem", []string{"http://192.0.2.1/ca.pem"}},
+		{"crl", "cf3:/ca.crl", []string{"http://192.0.2.1/ca.crl"}},
+		{"config", "cf3:/ztp.cfg", []string{"https://192.0.2.1/configs/SRSIM.cfg", "ftp://ztp:ztp@192.0.2.1/./configs/SRSIM.cfg"}},
+		{"image", "cf3:/both.tim", []string{"http://198.51.100.9/both.tim"}},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got\n%v\nwant\n%v", got, want)
+	}
+	for _, not := range []string{"configure { system { name x } }", "hello", `config "cf3:/x" { primary-url "http://a/b" }`} {
+		if parseProvisioning([]byte(not)) != nil {
+			t.Errorf("%q taken for a provisioning file", not)
+		}
+	}
+	local := map[string]bool{"192.0.2.1": true}
+	for u, want := range map[string]string{"ftp://ztp:ztp@192.0.2.1/./configs/SRSIM.cfg": "/configs/SRSIM.cfg", "https://192.0.2.1:8443/x": "/x", "http://198.51.100.9/both.tim": ""} {
+		if p, _ := urlPath(u, local); p != want {
+			t.Errorf("%s: %q", u, p)
+		}
 	}
 }

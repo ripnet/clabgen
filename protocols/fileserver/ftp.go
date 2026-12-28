@@ -403,6 +403,7 @@ func (f *ftpSess) retr(p string) bool {
 	case n < it.size:
 		done(226, "truncated")
 	default:
+		t.prov = provisioningOf(it)
 		done(226, "ok")
 	}
 	return f.reply("226 Transfer complete") == nil

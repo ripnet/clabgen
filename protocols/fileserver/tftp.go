@@ -244,6 +244,7 @@ func (x *tftpXfer) run(name string, opts []string) {
 	case x.sent < it.size:
 		done(0, "truncated")
 	default:
+		t.prov = provisioningOf(it)
 		done(0, "ok")
 	}
 }

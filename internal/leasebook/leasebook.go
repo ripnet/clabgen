@@ -7,6 +7,7 @@ package leasebook
 import (
 	"net/netip"
 	"sync"
+	"time"
 )
 
 // Client is what a lease says about the client holding an address.
@@ -17,16 +18,23 @@ type Client struct {
 	Hostname    string
 	VendorClass string
 	UserClass   string
-	Server      string // the protocol instance that leased it
+	Server      string    // the protocol instance that leased it
+	State       string    // offered, bound, released, …
+	Bound       time.Time // when it was last granted afresh (zero: never bound)
+	BootFile    string    // the boot file (URL) its pool gives
 }
 
 // Provider answers for the addresses it leased: ok false when it didn't
 // lease addr.
 type Provider func(addr netip.Addr) (Client, bool)
 
+// Lister lists the leases a provider holds.
+type Lister func() []Client
+
 type entry struct {
 	device any
 	p      Provider
+	list   Lister
 }
 
 var (
@@ -37,8 +45,9 @@ var (
 // Register adds a provider for leases given from a device, until release
 // is called. device identifies the device: its IP stack (protocol.Env.IP),
 // which is its own even when several agents share a process (tests).
-func Register(device any, p Provider) (release func()) {
-	e := &entry{device, p}
+// list (may be nil) lists its leases, for List.
+func Register(device any, p Provider, list Lister) (release func()) {
+	e := &entry{device, p, list}
 	mu.Lock()
 	providers[e] = struct{}{}
 	mu.Unlock()
@@ -68,4 +77,25 @@ func Lookup(device any, addr netip.Addr) (Client, bool) {
 		}
 	}
 	return Client{}, false
+}
+
+// List is every lease of the providers on device, then of the others.
+func List(device any) []Client {
+	mu.RLock()
+	var same, other []Lister
+	for e := range providers {
+		switch {
+		case e.list == nil:
+		case e.device == device:
+			same = append(same, e.list)
+		default:
+			other = append(other, e.list)
+		}
+	}
+	mu.RUnlock()
+	var out []Client
+	for _, l := range append(same, other...) {
+		out = append(out, l()...)
+	}
+	return out
 }

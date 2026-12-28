@@ -129,3 +129,62 @@ test("NTP server: the time it gives, its faults, who asked", async ({ page }) =>
   await expect(row).toContainText("NTPv4");
   await expect(row.locator("td").nth(2)).toHaveText("4");
 });
+
+test("file server: each router's zero touch provisioning, step by step", async ({ page }) => {
+  const t0 = new Date(Date.now() - 300000);
+  const at = (s: number) => new Date(t0.getTime() + s * 1000).toISOString();
+  const p = files();
+  p.status = {
+    ...(p.status as object),
+    ztp: [
+      {
+        client_id: "NS1001",
+        client: "192.0.2.100",
+        vendor_class: "NOKIA:7250 IXR-s",
+        state: "done",
+        attempt: 2,
+        previous: "failed at config cf3:/ztp.cfg: tls: the client refused the certificate",
+        completed: 1,
+        started: at(0),
+        done: at(250),
+        duration_s: 250,
+        lease_state: "released",
+        note: "has every file, and released its lease: rebooting into its config",
+        steps: [
+          { step: "lease", state: "ok", path: "192.0.2.100", time: at(0) },
+          { step: "provisioning", state: "ok", path: "/ztp/provision.txt", protocol: "http", time: at(200) },
+          { step: "cert", dest: "cf3:/ca.pem", state: "ok", path: "/ca.pem", protocol: "http", time: at(201) },
+          { step: "config", dest: "cf3:/ztp.cfg", state: "ok", path: "/configs/NS1001.cfg", protocol: "https", time: at(250) },
+          { step: "image", dest: "cf3:/both.tim", state: "elsewhere", path: "http://198.51.100.9/both.tim" },
+        ],
+      },
+      {
+        client_id: "NS1002",
+        client: "192.0.2.101",
+        state: "failed",
+        attempt: 1,
+        started: at(10),
+        note: "failed at config cf3:/ztp.cfg: not-found: SR OS starts ZTP over a minute or so later",
+        steps: [
+          { step: "lease", state: "ok", time: at(10) },
+          { step: "provisioning", state: "ok", path: "/ztp/provision.txt", protocol: "http", time: at(20) },
+          { step: "config", dest: "cf3:/ztp.cfg", state: "failed", result: "not-found", path: "/configs/NS1002.cfg", protocol: "http", time: at(21) },
+        ],
+      },
+    ],
+  };
+  await mockAgent(page, p, () => undefined);
+  await page.goto("./#/a/a1/protocols");
+  await expect(page.locator("tr", { hasText: "file-server" }).first()).toContainText("ZTP 1 done · 1 failed");
+  await page.goto("./#/a/a1/p/files");
+  const done = page.locator(".ztp", { hasText: "NS1001" });
+  await expect(done).toContainText("provisioned in 4 min 10 s");
+  await expect(done).toContainText("attempt 2");
+  await expect(done.locator(".ztp-step-ok")).toHaveCount(4);
+  await expect(done.locator(".ztp-step", { hasText: "config" })).toContainText("+4 min 10 s");
+  await expect(done.locator(".ztp-step-elsewhere")).toContainText("from another server");
+  await expect(done).toContainText("attempt 1: failed at config cf3:/ztp.cfg: tls: the client refused the certificate");
+  const failed = page.locator(".ztp", { hasText: "NS1002" });
+  await expect(failed.locator(".pill-bad")).toHaveText("failed");
+  await expect(failed.locator(".ztp-step-failed")).toContainText("not-found");
+});

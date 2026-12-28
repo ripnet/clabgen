@@ -39,7 +39,9 @@ async function still(name, hash, size = { width: 1440, height: 900 }) {
 // Over HTTPS (server-https.yml applied: it has an NTP server): the file
 // server with its CA and the NTP server, then done.
 if (server("protocols").includes("ntp-server")) {
-  await still("https-files", "#/a/clab-provisioning-server/p/files", { width: 1440, height: 1300 });
+  await still("https-files", "#/a/clab-provisioning-server/p/files", { width: 1440, height: 1500 });
+  // The ZTP card alone, for the file server's docs.
+  await page.locator(".ztp").first().screenshot({ path: `${out}/provisioning-ztp${suffix}.png` });
   await still("ntp", "#/a/clab-provisioning-server/p/ntp");
   await browser.close();
   process.exit(0);
@@ -48,7 +50,7 @@ if (server("protocols").includes("ntp-server")) {
 // Pages: the lease (r1's serial, vendor and user class), the file server
 // (clients, files, transfers), the ping (lost until r1 rebooted into its config).
 await still("lease", "#/a/clab-provisioning-server/p/dhcp4");
-await still("files", "#/a/clab-provisioning-server/p/files", { width: 1440, height: 1300 });
+await still("files", "#/a/clab-provisioning-server/p/files", { width: 1440, height: 1500 });
 await still("ping", "#/a/clab-provisioning-server/p/ping-r1");
 
 // Config forms, cropped to the dialog, for the UI/YAML tabs.

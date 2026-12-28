@@ -453,11 +453,34 @@ func TestFileServer(t *testing.T) {
 		t.Fatalf("another router's config: %+v", r)
 	}
 
+	// Provisioning: the router (by its serial) has its provisioning file,
+	// and is waiting for the config and image it names.
+	ztp := func() map[string]any {
+		z, _ := flowStatus(t, b, "files")["ztp"].([]any)
+		if len(z) != 1 {
+			t.Fatalf("ztp %v", z)
+		}
+		return z[0].(map[string]any)
+	}
+	if z := ztp(); z["client_id"] != "SRSIM" || z["state"] != "provisioning" || len(z["steps"].([]any)) != 4 {
+		t.Fatalf("ztp after the provisioning file: %v", z)
+	}
+
 	// FTP, passive and active; logins checked; paths as SR OS writes them.
 	for _, active := range []bool{false, true} {
 		r := fetch(t, a, "get", fmt.Sprintf(`{"url": "ftp://10.0.0.1/./images/both.tim", "user": "ztp", "password": "secret", "active": %v}`, active))
 		if r.Error != "" || r.Body != image {
 			t.Fatalf("ftp active=%v: %d bytes, %s", active, len(r.Body), r.Error)
+		}
+	}
+	// It has the config and the image now: done, steps all ok.
+	z := ztp()
+	if z["state"] != "done" || z["attempt"] != 1.0 || z["duration_s"] == nil {
+		t.Fatalf("ztp done: %v", z)
+	}
+	for _, st := range z["steps"].([]any) {
+		if st := st.(map[string]any); st["state"] != "ok" {
+			t.Fatalf("step %v", st)
 		}
 	}
 	if r := fetch(t, a, "get", `{"url": "ftp://10.0.0.1/images/both.tim", "user": "ztp", "password": "wrong"}`); r.Code != 530 {
@@ -524,7 +547,8 @@ func TestFileServerHTTPSAndTFTP(t *testing.T) {
 		{"path": "/big.bin", "content": "` + big + `"},
 		{"path": "/exact.bin", "content": "` + big[:1024] + `"},
 		{"path": "/short.bin", "content": "` + big + `", "truncate_at": 1000},
-		{"path": "/flaky.bin", "content": "x", "fail_first": 1}]`
+		{"path": "/flaky.bin", "content": "x", "fail_first": 1},
+		{"path": "/prov.txt", "content": "download {\n    config \"cf3:/cfg.txt\" {\n        primary-url \"https://10.0.0.1/cfg.txt\"\n    }\n}\n"}]`
 	mkProto(t, b, "files", "file-server", "srv", `{`+base+`}`)
 	mkProto(t, a, "get", "test-fetch", "sr", `{}`)
 	defer func() {
@@ -551,6 +575,25 @@ func TestFileServerHTTPSAndTFTP(t *testing.T) {
 	if st := flowStatus(t, b, "files"); st["tls"].(map[string]any)["file"] != "/ca.pem" || st["transfers"].([]any)[0].(map[string]any)["protocol"] != "https" {
 		t.Fatalf("status %v", st)
 	}
+	// A provisioning file naming an HTTPS download: a refused certificate
+	// fails that step, and fetching the provisioning file again starts over.
+	if r := get("http://10.0.0.1/prov.txt"); r.Code != 200 {
+		t.Fatalf("prov: %+v", r)
+	}
+	b.UpdateProtocol("files", json.RawMessage(`{`+base+`, "tls_fault": "expired"}`))
+	get("https://10.0.0.1/cfg.txt")
+	zt := func() map[string]any { return flowStatus(t, b, "files")["ztp"].([]any)[0].(map[string]any) }
+	eventually(t, "ztp failed", func() bool { return zt()["state"] == "failed" })
+	if st := zt()["steps"].([]any)[2].(map[string]any); st["state"] != "failed" || st["result"] != "tls: the client refused the certificate" {
+		t.Fatalf("failed step %v", st)
+	}
+	b.UpdateProtocol("files", json.RawMessage(`{`+base+`}`))
+	get("http://10.0.0.1/prov.txt")
+	get("https://10.0.0.1/cfg.txt")
+	if z := zt(); z["state"] != "done" || z["attempt"] != 2.0 || !strings.HasPrefix(z["previous"].(string), "failed at config cf3:/cfg.txt") {
+		t.Fatalf("second attempt %v", z)
+	}
+
 	// Each bad certificate is refused, in place.
 	for fault, want := range map[string]string{"expired": "expired", "wrong-name": "10.0.0.1", "untrusted": "unknown authority"} {
 		if _, err := b.UpdateProtocol("files", json.RawMessage(`{`+base+`, "tls_fault": "`+fault+`"}`)); err != nil {

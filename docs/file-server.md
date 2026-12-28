@@ -210,6 +210,42 @@ protocols:
   its clock is far off, ntpd steps it only after a few minutes of
   consistent answers, so allow for that in a test's timings.
 
+### Following a router through it
+
+The file server's page has a card per router in ZTP, by its serial: its
+steps from the lease to the last file its provisioning file names, each
+with its time since the lease, and how far it got.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/provisioning-ztp-dark.png">
+  <img alt="A router in zero touch provisioning, done on its second attempt: lease, provisioning file, the CA and CRL over HTTP, its config over HTTPS, each ticked with its time; its first attempt failed when it refused the certificate" src="images/examples/provisioning-ztp.png">
+</picture>
+
+It's put together from what the agent sees:
+
+- **The lease**: a router whose user class ends in `;ZTP` (SR OS's in ZTP)
+  is in ZTP from its lease on, from a DHCP server on the same agent.
+- **The provisioning file**: once the router fetches it, the file server
+  reads it as it served it to that router: the `download` block's files
+  and the trust anchor's `cert` and `crl`, each with its URLs. Those are
+  the steps left.
+- **Each file**: ticked off when the router fetches it from any of its
+  URLs, failed with the reason when a fetch fails. A file whose URLs are on
+  another server can't be seen: it's shown, and doesn't hold up the rest.
+- **Refused certificates**: a router that refuses the server's certificate
+  makes no request; the failed handshake fails the HTTPS step it was on,
+  and is in the transfer log too.
+- **Done**: every file fetched. SR OS then writes its BOF and reboots into
+  its config; when it releases its lease, the card says so.
+- **Attempts**: a router fetching its provisioning file again, or getting
+  a new lease, starts a new attempt; the card keeps how the last one ended.
+
+What happens inside the router after that, a config it won't load say,
+isn't seen: only that it does or doesn't come back (a ping to its
+provisioned address, as in the example, shows that). Events `ztp-complete`
+(with how long it took) and `ztp-failed` (with the step and why) go to the
+event stream.
+
 ## Files
 
 Each request is matched against `files` in order, then against `dir`:
@@ -307,6 +343,7 @@ everything else applies in place.
 
 ## Status
 
+- **Zero touch provisioning**: a card per router, as above.
 - **Certificate**: with HTTPS, the CA (its subject, fingerprint, expiry,
   where it and its CRL are served, and its PEM to copy), or the
   certificate from files.
@@ -322,7 +359,7 @@ everything else applies in place.
   fetches it) shows as such, and doesn't count as a file sent.
 
 Events: `transfer` (a file sent) and `transfer-failed` (with why), each
-naming the client and its ID.
+naming the client and its ID; `ztp-complete` and `ztp-failed`.
 
 ## Actions
 
@@ -330,4 +367,4 @@ naming the client and its ID.
 |---|---|
 | `pause` | refuse every request (HTTP 503, FTP 421, a TFTP error), for `seconds` or until `resume` |
 | `resume` | serve again |
-| `clear` | forget the transfers, the counters and the `fail_first` counts |
+| `clear` | forget the transfers, the counters, the provisioning progress and the `fail_first` counts |

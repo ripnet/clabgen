@@ -799,3 +799,19 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; }
 .topo-state.st-up { color: var(--ok); }
 .topo-state.st-down, .topo-state.st-admin-down { color: var(--bad); font-weight: 600; }
 .topo-state.st-unknown { color: var(--text-3); }
+
+/* File server: routers in zero touch provisioning, a timeline each */
+.ztp-list { display: grid; gap: 10px; margin-bottom: 14px; }
+.ztp { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.ztp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.ztp-id { font-family: var(--mono); font-weight: 600; }
+.ztp-note { margin-top: 4px; font-size: 12.5px; }
+.ztp-steps { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin-top: 8px; }
+.ztp-step { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; min-width: 120px; background: var(--surface-2); }
+.ztp-step .mono { font-size: 11.5px; overflow-wrap: anywhere; }
+.ztp-step-ok { border-color: var(--ok); background: var(--ok-soft); }
+.ztp-step-failed { border-color: var(--bad); background: var(--bad-soft); }
+.ztp-step-elsewhere { border-style: dashed; }
+.ztp-arrow { align-self: center; color: var(--text-2); }
+.pill-ok { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.pill-bad { background: var(--bad-soft); color: var(--bad); font-weight: 600; }

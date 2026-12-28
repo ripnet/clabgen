@@ -164,6 +164,7 @@ type lease4s struct {
 	expires  time.Time
 	relay    *relay4
 	who      clientInfo4
+	boundAt  time.Time // when it was last bound afresh
 }
 
 // clientInfo4 is what a client said about itself.
@@ -217,7 +218,7 @@ func (server4Type) Start(env protocol.Env, c any) (protocol.Session, error) {
 		return nil, err
 	}
 	s := &server4{worker: newWorker(env), env: env, cfg: cfg, pools: pools, leases: map[netip.Addr]*lease4s{}}
-	s.onStop(leasebook.Register(env.IP(), s.lookup))
+	s.onStop(leasebook.Register(env.IP(), s.lookup, s.list))
 	go s.run(s.handle)
 	return s, nil
 }
@@ -231,12 +232,33 @@ func (s *server4) lookup(a netip.Addr) (leasebook.Client, bool) {
 	if l == nil {
 		return leasebook.Client{}, false
 	}
+	return s.bookOf(l), true
+}
+
+// list is every lease (for leasebook). Offers made to no one yet are left out.
+func (s *server4) list() []leasebook.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []leasebook.Client
+	for _, l := range s.leases {
+		if !l.boundAt.IsZero() {
+			out = append(out, s.bookOf(l))
+		}
+	}
+	return out
+}
+
+func (s *server4) bookOf(l *lease4s) leasebook.Client {
 	id := l.who.id
 	if id == "" {
 		id = l.mac.String()
 	}
-	return leasebook.Client{Address: a, ClientID: id, MAC: l.mac.String(), Hostname: l.hostname,
-		VendorClass: l.who.vendor, UserClass: l.who.user, Server: s.env.InstanceName()}, true
+	c := leasebook.Client{Address: l.addr, ClientID: id, MAC: l.mac.String(), Hostname: l.hostname,
+		VendorClass: l.who.vendor, UserClass: l.who.user, Server: s.env.InstanceName(), State: l.state, Bound: l.boundAt}
+	if l.pool != nil {
+		c.BootFile = l.pool.cfg.BootFile
+	}
+	return c
 }
 
 func (s *server4) HandleRx(f *pkt.Frame) {
@@ -509,8 +531,12 @@ func (s *server4) bind(a netip.Addr, pool *pool4, key string, m *Msg4, rel *rela
 	if rel == nil && l != nil && l.client == key {
 		rel = l.relay // a renewal unicast straight to us: keep how it first came
 	}
+	boundAt := now
+	if !fresh {
+		boundAt = l.boundAt
+	}
 	l = &lease4s{addr: a, pool: pool, client: key, mac: m.CHAddr, hostname: string(m.Get(OptHostname)), state: stBound,
-		expires: now.Add(time.Duration(pool.lease) * time.Second), relay: rel, who: infoOf4(m)}
+		expires: now.Add(time.Duration(pool.lease) * time.Second), relay: rel, who: infoOf4(m), boundAt: boundAt}
 	s.leases[a] = l
 	if fresh {
 		via := ""

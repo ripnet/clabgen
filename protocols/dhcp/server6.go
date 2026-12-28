@@ -190,6 +190,7 @@ type binding6 struct {
 	preferredAt time.Time
 	expires     time.Time
 	relays      []Relay6Hop
+	boundAt     time.Time // when it was last bound afresh
 }
 
 // clientInfo6 is what a client said about itself.
@@ -277,7 +278,7 @@ func (server6Type) Start(env protocol.Env, c any) (protocol.Session, error) {
 	if cfg.DUID != "" {
 		s.duid, _ = parseValue(cfg.DUID)
 	}
-	s.onStop(leasebook.Register(env.IP(), s.lookup))
+	s.onStop(leasebook.Register(env.IP(), s.lookup, s.list))
 	go s.run(s.handle)
 	go s.raLoop()
 	return s, nil
@@ -294,16 +295,37 @@ func (s *server6) lookup(a netip.Addr) (leasebook.Client, bool) {
 	if b == nil || b.kind != Opt6IANA {
 		return leasebook.Client{}, false
 	}
+	return s.bookOf(b), true
+}
+
+// list is every address binding (for leasebook), offers left out.
+func (s *server6) list() []leasebook.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []leasebook.Client
+	for _, b := range s.bindings {
+		if b.kind == Opt6IANA && !b.boundAt.IsZero() {
+			out = append(out, s.bookOf(b))
+		}
+	}
+	return out
+}
+
+func (s *server6) bookOf(b *binding6) leasebook.Client {
 	who := s.clients[b.duid]
 	id := who.id
 	if id == "" {
 		id = DUIDText([]byte(b.duid))
 	}
-	c := leasebook.Client{Address: a, ClientID: id, VendorClass: who.vendor, UserClass: who.user, Server: s.env.InstanceName()}
+	c := leasebook.Client{Address: b.prefix.Addr(), ClientID: id, VendorClass: who.vendor, UserClass: who.user, Server: s.env.InstanceName(),
+		State: b.state, Bound: b.boundAt}
+	if b.pool != nil {
+		c.BootFile = b.pool.cfg.BootFile
+	}
 	if d := []byte(b.duid); len(d) == 10 && d[1] == 3 || len(d) == 14 && d[1] == 1 {
 		c.MAC = pkt.MAC(d[len(d)-6:]).String()
 	}
-	return c, true
+	return c
 }
 
 func (s *server6) HandleRx(f *pkt.Frame) {
@@ -619,6 +641,9 @@ func (s *server6) lease(ia IA, duid string, pool *pool6, hops []Relay6Hop, state
 }
 
 func (s *server6) set(b *binding6, state string, hops []Relay6Hop, now time.Time) {
+	if state == stBound && b.state != stBound {
+		b.boundAt = now
+	}
 	b.state, b.relays = state, hops
 	if state == stOffered {
 		b.preferredAt, b.expires = now.Add(offerHold), now.Add(offerHold)

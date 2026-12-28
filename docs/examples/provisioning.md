@@ -193,13 +193,15 @@ ZTP.
   <img alt="The DHCP server's page: r1's lease of 10.127.0.100 through relay 10.127.0.1, released, client ID vSIM, vendor class NOKIA:7250 IXR-s, user class 7250 IXR-s;TiMOS-C-25.3.R1;ZTP" src="../images/examples/provisioning-lease.png">
 </picture>
 
-The file server's page shows r1 by its serial and the last file it
-fetched, the files, and each request: for each file, SR OS asks for its
-size (HEAD), then fetches it.
+The file server's page follows r1 through it, by its serial: its lease,
+its provisioning file, then the config that names, ticked off as it
+fetches each, with the time since the lease; then the files and each
+request (for each file, SR OS asks for its size with a HEAD, then fetches
+it).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/examples/provisioning-files-dark.png">
-  <img alt="The file server's page: client vSIM at 10.127.0.100, last /configs/vSIM.cfg ok; the files /ztp/provision.txt and /configs/{client_id}.cfg; transfers: a HEAD then a GET of /ztp/provision.txt, then of /configs/vSIM.cfg, each 200 ok" src="../images/examples/provisioning-files.png">
+  <img alt="The file server's page: zero touch provisioning, vSIM done (lease, provisioning file, config cf3:/ztp.cfg, each ticked); client vSIM at 10.127.0.100, last /configs/vSIM.cfg ok; the files /ztp/provision.txt and /configs/{client_id}.cfg; transfers: a HEAD then a GET of /ztp/provision.txt, then of /configs/vSIM.cfg, each 200 ok" src="../images/examples/provisioning-files.png">
 </picture>
 
 The ping went unanswered (sr1 answering that 10.100.0.10 is unreachable)
@@ -273,12 +275,14 @@ download {
 }
 ```
 
-The file server's page has the CA, where it and its CRL are served, and
-the HTTPS transfer of r1's config:
+The file server's page has the CA, where it and its CRL are served, r1's
+steps (the CA and the CRL, then its config over HTTPS), and the transfers.
+Here r1's first attempt was refused a certificate (`tls_fault: expired`),
+and the fault was cleared before its second:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/examples/provisioning-https-files-dark.png">
-  <img alt="The file server's page: serving http 80, https 443, ftp 21; the CA, its fingerprint, valid until 2099-12-31, served at /ca.pem and its CRL at /ca.crl; transfers of /ztp/provision.txt, /ca.pem and /ca.crl over HTTP, then /configs/vSIM.cfg over HTTPS" src="../images/examples/provisioning-https-files.png">
+  <img alt="The file server's page: serving http 80, https 443, ftp 21; vSIM done on attempt 2, its first failed at the config when it refused the certificate; the CA, its fingerprint, valid until 2099-12-31, served at /ca.pem and its CRL at /ca.crl; transfers of /ztp/provision.txt, /ca.pem and /ca.crl over HTTP, then /configs/vSIM.cfg over HTTPS" src="../images/examples/provisioning-https-files.png">
 </picture>
 
 The NTP server's page has r1 asking for the time:
