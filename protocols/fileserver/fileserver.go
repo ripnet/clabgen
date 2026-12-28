@@ -12,7 +12,6 @@ package fileserver
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -302,7 +301,7 @@ func (serverType) Start(env protocol.Env, c any) (protocol.Session, error) {
 	}
 	if err == nil && cfg.HTTPS {
 		tc := s.tlsConfig()
-		err = listen(cfg.httpsPort(), func(l net.Listener) { s.serveHTTP(tls.NewListener(l, tc)) })
+		err = listen(cfg.httpsPort(), func(l net.Listener) { s.serveHTTP(s.newTLSListener(l, tc)) })
 	}
 	if err != nil {
 		s.Stop()

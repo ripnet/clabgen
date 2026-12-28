@@ -1,6 +1,7 @@
 package fileserver
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -340,4 +342,83 @@ func (t *tlsState) status(cfg *Config) *CAStatus {
 		st.PEM, st.File, st.CRLFile = string(t.caPEM), cfg.caFile(), cfg.crlFile()
 	}
 	return st
+}
+
+// tlsListener does each connection's handshake itself before net/http
+// gets it, to log one that fails after the client's hello as a failed
+// transfer: a router refusing the certificate often just hangs up, and
+// otherwise leaves no trace.
+type tlsListener struct {
+	net.Listener
+	s    *server
+	cfg  *tls.Config
+	ch   chan net.Conn
+	errc chan error
+}
+
+func (s *server) newTLSListener(l net.Listener, cfg *tls.Config) net.Listener {
+	tl := &tlsListener{Listener: l, s: s, cfg: cfg, ch: make(chan net.Conn), errc: make(chan error, 1)}
+	go tl.loop()
+	return tl
+}
+
+func (tl *tlsListener) loop() {
+	for {
+		c, err := tl.Listener.Accept()
+		if err != nil {
+			tl.errc <- err
+			return
+		}
+		go tl.handshake(c)
+	}
+}
+
+func (tl *tlsListener) handshake(c net.Conn) {
+	if !tl.s.track(c) {
+		c.Close()
+		return
+	}
+	defer tl.s.untrack(c)
+	var hello atomic.Bool
+	cfg := tl.cfg.Clone()
+	get := cfg.GetCertificate
+	cfg.GetCertificate = func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		hello.Store(true)
+		return get(h)
+	}
+	tc := tls.Server(c, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := tc.HandshakeContext(ctx); err != nil {
+		c.Close()
+		if hello.Load() {
+			tl.s.tlsFailed(ipstack.AddrPortOf(c.RemoteAddr()), err.Error())
+		}
+		return
+	}
+	select {
+	case tl.ch <- tc:
+	case <-tl.s.stop:
+		tc.Close()
+	}
+}
+
+func (tl *tlsListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-tl.ch:
+		return c, nil
+	case err := <-tl.errc:
+		tl.errc <- err // for the next call
+		return nil, err
+	}
+}
+
+// tlsFailed logs a failed handshake as a transfer.
+func (s *server) tlsFailed(remote netip.AddrPort, msg string) {
+	c := s.clientOf("https", remote, netip.AddrPort{})
+	t := Transfer{Time: time.Now(), Protocol: "https", Client: c.addr.String(), Result: "tls: " + tlsReason(msg), Error: msg}
+	if c.leased {
+		t.ClientID = c.lease.ClientID
+	}
+	s.record(t)
 }

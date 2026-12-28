@@ -1,14 +1,13 @@
 package fileserver
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +36,7 @@ func (s *server) serveHTTP(l net.Listener) {
 				s.wg.Done()
 			}
 		},
-		ErrorLog: log.New(tlsErrors{s}, "", 0), // a client refusing the certificate: logged as a failed transfer
+		ErrorLog: log.New(io.Discard, "", 0), // failed handshakes are logged as transfers by tlsListener
 	}
 	go func() {
 		<-s.stop
@@ -148,35 +147,6 @@ func (s *server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tlsErrors takes net/http's log of failed TLS handshakes ("http: TLS
-// handshake error from ADDR: ERR") into the transfer log: a client that
-// refused the certificate makes no request, and would leave no trace.
-type tlsErrors struct{ s *server }
-
-var tlsHandshakeErr = regexp.MustCompile(`TLS handshake error from (\S+): (.*)`)
-
-func (l tlsErrors) Write(b []byte) (int, error) {
-	m := tlsHandshakeErr.FindSubmatch(bytes.TrimSpace(b))
-	if m == nil {
-		return len(b), nil
-	}
-	ap, err := netip.ParseAddrPort(string(m[1]))
-	if err != nil {
-		return len(b), nil
-	}
-	msg := string(m[2])
-	if strings.HasSuffix(msg, "EOF") {
-		return len(b), nil // closed before a hello: a probe, not a client refusing anything
-	}
-	c := l.s.clientOf("https", ap, netip.AddrPort{})
-	t := Transfer{Time: time.Now(), Protocol: "https", Client: c.addr.String(), Result: "tls: " + tlsReason(msg), Error: msg}
-	if c.leased {
-		t.ClientID = c.lease.ClientID
-	}
-	l.s.record(t)
-	return len(b), nil
-}
-
 // tlsReason says in words what a handshake error means.
 func tlsReason(msg string) string {
 	switch {
@@ -187,6 +157,8 @@ func tlsReason(msg string) string {
 		return "no cipher suite in common"
 	case strings.Contains(msg, "protocol version"):
 		return "no TLS version in common"
+	case strings.HasSuffix(msg, "EOF"), strings.Contains(msg, "connection reset"):
+		return "the client hung up in the handshake: it didn't accept the certificate"
 	}
 	return "handshake failed"
 }

@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,6 +43,7 @@ type fetchArgs struct {
 	Active   bool   `json:"active"`
 	CA       string `json:"ca"`       // https: the CA to trust (PEM)
 	RSAOnly  bool   `json:"rsa_only"` // https: offer only what SR OS in ZTP does (RSA key exchange, AES-CBC, TLS 1.2)
+	HangUp   bool   `json:"hang_up"`  // https: refuse the certificate by closing the connection, without an alert, as SR OS does
 	DropACK  int    `json:"drop_ack"` // tftp: don't ACK this block the first time
 }
 
@@ -117,6 +119,18 @@ func (f *fetcher) Action(ctx context.Context, _ string, a any) (any, error) {
 			r.Error = err.Error()
 		}
 		return r, nil
+	}
+	if args.HangUp {
+		u, _ := url.Parse(args.URL)
+		c, err := f.env.IP().DialTCP(ctx, netip.AddrPortFrom(netip.MustParseAddr(u.Hostname()), 443), netip.Addr{}, 0)
+		if err != nil {
+			return fetchResult{Error: err.Error()}, nil
+		}
+		tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+			c.Close() // no alert: the connection just ends
+			return errors.New("refused")
+		}})
+		return fetchResult{Error: fmt.Sprint(tc.HandshakeContext(ctx))}, nil
 	}
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 		return f.env.IP().DialTCP(ctx, netip.MustParseAddrPort(addr), netip.Addr{}, 0)
@@ -587,10 +601,17 @@ func TestFileServerHTTPSAndTFTP(t *testing.T) {
 	if st := zt()["steps"].([]any)[2].(map[string]any); st["state"] != "failed" || st["result"] != "tls: the client refused the certificate" {
 		t.Fatalf("failed step %v", st)
 	}
+	// Hanging up after the server's certificate, without an alert, fails it too.
+	get("http://10.0.0.1/prov.txt")
+	fetch(t, a, "get", `{"url": "https://10.0.0.1/cfg.txt", "hang_up": true}`)
+	eventually(t, "ztp failed by a hang-up", func() bool { return zt()["state"] == "failed" && zt()["attempt"] == 2.0 })
+	if st := zt()["steps"].([]any)[2].(map[string]any); !strings.Contains(st["result"].(string), "hung up") {
+		t.Fatalf("hang-up step %v", st)
+	}
 	b.UpdateProtocol("files", json.RawMessage(`{`+base+`}`))
 	get("http://10.0.0.1/prov.txt")
 	get("https://10.0.0.1/cfg.txt")
-	if z := zt(); z["state"] != "done" || z["attempt"] != 2.0 || !strings.HasPrefix(z["previous"].(string), "failed at config cf3:/cfg.txt") {
+	if z := zt(); z["state"] != "done" || z["attempt"] != 3.0 || !strings.HasPrefix(z["previous"].(string), "failed at config cf3:/cfg.txt") {
 		t.Fatalf("second attempt %v", z)
 	}
 
