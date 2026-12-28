@@ -379,6 +379,7 @@ func (tl *tlsListener) handshake(c net.Conn) {
 		return
 	}
 	defer tl.s.untrack(c)
+	remote := ipstack.AddrPortOf(c.RemoteAddr()) // a closed connection has none
 	var hello atomic.Bool
 	cfg := tl.cfg.Clone()
 	get := cfg.GetCertificate
@@ -392,7 +393,7 @@ func (tl *tlsListener) handshake(c net.Conn) {
 	if err := tc.HandshakeContext(ctx); err != nil {
 		c.Close()
 		if hello.Load() {
-			tl.s.tlsFailed(ipstack.AddrPortOf(c.RemoteAddr()), err.Error())
+			tl.s.tlsFailed(remote, err.Error())
 		}
 		return
 	}

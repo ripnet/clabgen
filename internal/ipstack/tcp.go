@@ -295,9 +295,16 @@ func (s *Stack) ListenTCP(local netip.Addr, port uint16, v6 bool, ttl int) (net.
 }
 
 // AddrPortOf converts a connection's net.Addr.
+// A closed gVisor connection has no address: the zero AddrPort.
 func AddrPortOf(a net.Addr) netip.AddrPort {
 	if t, ok := a.(*net.TCPAddr); ok {
+		if t == nil {
+			return netip.AddrPort{}
+		}
 		return t.AddrPort()
+	}
+	if a == nil {
+		return netip.AddrPort{}
 	}
 	ap, _ := netip.ParseAddrPort(a.String())
 	return ap
