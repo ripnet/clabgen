@@ -59,7 +59,7 @@ admin reboot now
 ./start-ztp.sh
 ```
 
-From here it takes the router about five minutes: a reboot into ZTP, the
+From here it takes the router four to five minutes: a reboot into ZTP, the
 lease and the downloads, then another reboot into its new config. SSH
 refuses logins while it's in ZTP.
 
@@ -199,11 +199,13 @@ size (HEAD), then fetches it.
 </picture>
 
 The ping went unanswered (sr1 answering that 10.100.0.10 is unreachable)
-until r1 rebooted into its config: then r1 answers through sr1.
+until r1 rebooted into its config: then r1 answers through sr1. Its
+longest outage is how long provisioning took, from `start-ztp.sh` (when
+its counters were cleared) to r1 in service: a little over four minutes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/examples/provisioning-ping-dark.png">
-  <img alt="The ping-r1 flow's page: replies received after a run of losses" src="../images/examples/provisioning-ping.png">
+  <img alt="The ping-r1 flow's page: 343 of 596 answered, 253 lost in one outage of 253 s, now answered every second" src="../images/examples/provisioning-ping.png">
 </picture>
 
 On r1, once it's back: its name is `r1`, and the downloaded config and the
