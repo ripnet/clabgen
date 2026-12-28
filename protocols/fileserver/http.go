@@ -23,11 +23,14 @@ func (s *server) serveHTTP(l net.Listener) {
 		ConnState: func(c net.Conn, st http.ConnState) {
 			switch st {
 			case http.StateNew:
+				// Counted until the connection ends, so Stop waits for its handler.
+				s.wg.Add(1)
 				if !s.track(c) {
 					c.Close()
 				}
 			case http.StateClosed, http.StateHijacked:
 				s.untrack(c)
+				s.wg.Done()
 			}
 		},
 		ErrorLog: nil,
@@ -78,9 +81,10 @@ func (s *server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			t.Error = err.Error()
 		}
 		http.Error(w, http.StatusText(code), code)
-		done(code, "not found")
-		if code != http.StatusNotFound {
-			t.Result = "error"
+		if code == http.StatusNotFound {
+			done(code, "not found")
+		} else {
+			done(code, "error")
 		}
 		return
 	}
@@ -109,6 +113,7 @@ func (s *server) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
+		t.Method = http.MethodHead
 		done(http.StatusOK, "ok")
 		return
 	}

@@ -12,6 +12,7 @@ type Transfer = {
   client: string;
   client_id?: string;
   path: string;
+  method?: string;
   result: string;
   code: number;
   bytes: number;
@@ -24,6 +25,7 @@ type FileStatus = {
   path: string;
   source: string;
   size: number;
+  sized?: boolean;
   sha256?: string;
   md5?: string;
   template?: boolean;
@@ -162,7 +164,13 @@ function Status({ status }: { status: JsonObject }) {
                     {f.template && <div className="muted">template: per client</div>}
                   </td>
                   <td className="mono">{f.source}</td>
-                  <td className="mono">{f.error ? <span className="warn-text">{f.error}</span> : bytesText(f.size)}</td>
+                  <td className="mono">{f.error ? (
+                      <span className="warn-text">{f.error}</span>
+                    ) : f.sized === false ? (
+                      <span className="muted">per client</span>
+                    ) : (
+                      bytesText(f.size)
+                    )}</td>
                   <td>
                     <Hash value={f.sha256} />
                   </td>
@@ -196,7 +204,8 @@ function Status({ status }: { status: JsonObject }) {
                   <td className="mono">{agoText(t.time)}</td>
                   <td className="mono">{who(t)}</td>
                   <td className="mono">
-                    {t.protocol} {t.path}
+                    {t.protocol} {t.method && <span className="muted">{t.method} </span>}
+                    {t.path}
                   </td>
                   <td className={t.result === "ok" ? "" : "warn-text"} title={t.error}>
                     {t.result}
@@ -204,8 +213,14 @@ function Status({ status }: { status: JsonObject }) {
                     {t.fault && <div className="muted">fault: {t.fault}</div>}
                   </td>
                   <td className="mono">
-                    {bytesText(t.bytes)}
-                    {t.size > 0 && t.bytes !== t.size && <span className="muted"> of {bytesText(t.size)}</span>}
+                    {t.method === "HEAD" ? (
+                      <span className="muted">size {bytesText(t.size)}</span>
+                    ) : (
+                      <>
+                        {bytesText(t.bytes)}
+                        {t.size > 0 && t.bytes !== t.size && <span className="muted"> of {bytesText(t.size)}</span>}
+                      </>
+                    )}
                   </td>
                   <td className="mono">{t.duration_ms < 1000 ? `${t.duration_ms.toFixed(0)} ms` : `${(t.duration_ms / 1000).toFixed(1)} s`}</td>
                 </tr>

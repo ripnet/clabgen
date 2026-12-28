@@ -14,6 +14,11 @@
   of ten, with prefix delegation) behind a Nokia SR-SIM relay, served by
   a clabgen DHCP server. Walked through in the docs'
   [DHCP subscribers](../docs/examples/dhcp.md) example.
+- [`provisioning`](provisioning): zero touch provisioning. A Nokia vSIM
+  with no config gets its lease, provisioning file and config in-band
+  through a Nokia SR-SIM relay, from a clabgen DHCP and file server.
+  Walked through in the docs'
+  [Zero touch provisioning](../docs/examples/provisioning.md) example.
 - [`convergence`](convergence): what a link failure costs traffic across a
   Nokia SR-SIM, with and without BFD. Walked through in the docs'
   [Link failure convergence](../docs/examples/convergence.md) example.
@@ -42,7 +47,7 @@ cd b2b && containerlab deploy -t b2b.clab.yml
 ```
 
 SR-SIM needs its image and a license: add `license: <file>` to the `sr1`
-node in `srsim/srsim.clab.yml` (or `dhcp/dhcp.clab.yml`, `convergence/convergence.clab.yml`, `bgp-routes/bgp-routes.clab.yml`, `ldp/ldp.clab.yml`, `rsvp/rsvp.clab.yml`, `l3vpn/l3vpn.clab.yml`) before deploying.
+node in `srsim/srsim.clab.yml` (or `dhcp/dhcp.clab.yml`, `provisioning/provisioning.clab.yml` (and a vSIM license to `r1`), `convergence/convergence.clab.yml`, `bgp-routes/bgp-routes.clab.yml`, `ldp/ldp.clab.yml`, `rsvp/rsvp.clab.yml`, `l3vpn/l3vpn.clab.yml`) before deploying.
 Each agent's scenario is in its own YAML file; `sr1.partial.txt` is the
 SR's configuration.
 

@@ -269,26 +269,66 @@ func (f *ftpSess) data() (net.Conn, error) {
 			c, err := l.Accept()
 			ch <- res{c, err}
 		}()
+		var err error
 		select {
 		case r := <-ch:
 			l.Close()
-			return r.c, r.err
+			if r.err != nil {
+				return nil, r.err
+			}
+			return f.tracked(r.c)
 		case <-time.After(ftpDataWait):
-			l.Close()
-			return nil, errors.New("no data connection")
+			err = errors.New("no data connection")
 		case <-f.s.stop:
-			l.Close()
-			return nil, errors.New("server stopped")
+			err = errors.New("server stopped")
 		}
+		l.Close()
+		go func() { // one accepted just as we gave up
+			if r := <-ch; r.c != nil {
+				r.c.Close()
+			}
+		}()
+		return nil, err
 	}
 	if f.active.IsValid() {
 		ap := f.active
 		f.active = netip.AddrPort{}
 		ctx, cancel := context.WithTimeout(context.Background(), ftpDataWait)
 		defer cancel()
-		return f.s.env.IP().DialTCP(ctx, ap, f.cl.local.Addr(), 64)
+		go func() {
+			select {
+			case <-f.s.stop:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		c, err := f.s.env.IP().DialTCP(ctx, ap, f.cl.local.Addr(), 64)
+		if err != nil {
+			return nil, err
+		}
+		return f.tracked(c)
 	}
 	return nil, errors.New("use PASV, EPSV, PORT or EPRT first")
+}
+
+// tracked counts a data connection with the server's connections, so Stop
+// closes it (a client that stops reading would block a transfer forever).
+func (f *ftpSess) tracked(c net.Conn) (net.Conn, error) {
+	if !f.s.track(c) {
+		c.Close()
+		return nil, errors.New("server stopped")
+	}
+	return &dataConn{Conn: c, s: f.s}, nil
+}
+
+type dataConn struct {
+	net.Conn
+	s *server
+}
+
+func (d *dataConn) Close() error {
+	d.s.untrack(d.Conn)
+	return d.Conn.Close()
 }
 
 func (f *ftpSess) retr(p string) bool {
@@ -379,7 +419,11 @@ func (f *ftpSess) list(names bool, arg string) bool {
 	var lines []string
 	seen := map[string]bool{}
 	for _, fs := range f.s.files(cfg) {
-		p := cleanPath(f.s.render(&cfg, f.cl, cfg.vars(f.cl), fs.Path, 0))
+		rp, ok := f.s.renderPath(&cfg, f.cl, cfg.vars(f.cl), fs.Path, 0)
+		if !ok {
+			continue
+		}
+		p := cleanPath(rp)
 		if path.Dir(p) != dir {
 			continue
 		}

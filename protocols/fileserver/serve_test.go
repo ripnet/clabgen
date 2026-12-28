@@ -63,6 +63,36 @@ func TestDirPaths(t *testing.T) {
 	}
 }
 
+// A client ID from a lease can't take a source or path out of its folder.
+func TestLeaseValuesInPaths(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "ztp")
+	os.Mkdir(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "SRSIM.cfg"), []byte("ok"), 0o644)
+	os.WriteFile(filepath.Join(root, "secret.cfg"), []byte("s"), 0o644)
+	s := testServer()
+	cfg := &Config{Files: []File{{Path: "/configs/{client_id}.cfg", Source: dir + "/{client_id}.cfg"}}}
+	if it, err := s.resolve(cfg, testClient(), "/configs/SRSIM.cfg", 0); err != nil || it.size != 2 {
+		t.Fatalf("own config: %v", err)
+	}
+	c := testClient()
+	c.lease.ClientID = "../secret"
+	for _, p := range []string{"/secret.cfg", "/configs/../secret.cfg", "/configs/secret.cfg"} {
+		if _, err := s.resolve(cfg, c, p, 0); err == nil {
+			t.Errorf("%s served to client ID %q", p, c.lease.ClientID)
+		}
+	}
+}
+
+// dir / serves its files (the root's prefix isn't //).
+func TestDirRoot(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "x")
+	os.WriteFile(f, []byte("x"), 0o644)
+	if p, ok := inDir("/", f); !ok || p != f {
+		t.Fatal(p, ok)
+	}
+}
+
 // fail_first counts per client and path; clear starts over.
 func TestFailFirst(t *testing.T) {
 	s := testServer()

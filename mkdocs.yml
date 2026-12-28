@@ -33,6 +33,7 @@ nav:
   - Examples:
       - examples/index.md
       - DHCP subscribers: examples/dhcp.md
+      - Zero touch provisioning: examples/provisioning.md
       - Link failure convergence: examples/convergence.md
       - Traffic to BGP routes: examples/bgp-routes.md
       - LDP with traffic in the LSPs: examples/ldp.md

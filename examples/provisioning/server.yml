@@ -1,0 +1,53 @@
+# The ZTP server: DHCP (relayed by sr1, gi-address 10.127.0.1 picks the pool),
+# the provisioning file and each router's config over HTTP, and a ping to
+# r1's management address, which answers once r1 runs its provisioned config.
+devices:
+  - {name: server, port: eth1, addresses: [10.0.200.10/24], gateway4: 10.0.200.1}
+protocols:
+  - name: dhcp4
+    type: dhcp-server
+    device: server
+    config:
+      lease_time: 4294967295            # infinite: SR OS asks for it
+      pools:
+        # The whole URL in boot_file (option 67): SR OS puts option 66 in front of it.
+        - {subnet: 10.127.0.0/24, start: 10.127.0.100, end: 10.127.0.199, router: 10.127.0.1,
+           boot_file: "http://10.0.200.10/ztp/provision.txt"}
+  - name: files
+    type: file-server
+    device: server
+    config:
+      files:
+        # The provisioning file: download the router's config (checked against its
+        # checksum), then the BOF to boot from it. The bof block replaces the whole
+        # BOF, so it names the image too; its values go into the BOF as written, so
+        # no quotes. The static route is vrnetlab's: from the VM's management port
+        # back to containerlab's management network.
+        - path: /ztp/provision.txt
+          template: true
+          content: |
+            download {
+                config "cf3:/ztp.cfg" {
+                    primary-url "http://{server}/configs/{client_id}.cfg"
+                    verification {
+                        hash-algorithm sha256
+                        hash-value "{sha256:/configs/{client_id}.cfg}"
+                    }
+                }
+            }
+            bof {
+                primary-image cf3:/timos/
+                primary-config cf3:/ztp.cfg
+                static-route 172.20.20.0/24 next-hop 172.31.255.29
+            }
+        # Each router's config, named by the serial it sent as its DHCP client ID,
+        # from one template; its variables are below.
+        - path: /configs/{client_id}.cfg
+          template: true
+          source: /clab/r1.cfg
+      vars: {name: r1, mgmt_ip: 10.100.0.10}
+      # A router of its own: clients: [{client_id: <serial>, vars: {name: r2, mgmt_ip: 10.100.0.11}}]
+  - name: ping-r1
+    type: icmp
+    device: server
+    config: {destination: 10.100.0.10, rate: 1, auto_start: true}

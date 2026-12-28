@@ -1,0 +1,24 @@
+/configure card 1 card-type iom-1
+/configure card 1 mda 1 mda-type me6-100gb-qsfp28
+/configure port 1/1/c1 admin-state enable
+/configure port 1/1/c1 connector breakout c1-100g
+/configure port 1/1/c1/1 admin-state enable
+/configure port 1/1/c1/1 description "to r1 1/1/1 (vlan 127 ZTP, vlan 1000 management)"
+/configure port 1/1/c1/1 ethernet mode access
+/configure port 1/1/c1/1 ethernet encap-type dot1q
+/configure port 1/1/c2 admin-state enable
+/configure port 1/1/c2 connector breakout c1-100g
+/configure port 1/1/c2/1 admin-state enable
+/configure port 1/1/c2/1 description "to server eth1"
+/configure port 1/1/c2/1 ethernet mode network
+/configure router "Base" interface "to-server" port 1/1/c2/1
+/configure router "Base" interface "to-server" ipv4 primary address 10.0.200.1 prefix-length 24
+/configure service ies "ztp" admin-state enable service-id 127 customer "1"
+/configure service ies "ztp" interface "ztp" admin-state enable
+/configure service ies "ztp" interface "ztp" sap 1/1/c1/1:127
+/configure service ies "ztp" interface "ztp" ipv4 primary address 10.127.0.1 prefix-length 24
+/configure service ies "ztp" interface "ztp" ipv4 dhcp admin-state enable server [10.0.200.10] gi-address 10.127.0.1 trusted true
+/configure service ies "mgmt" admin-state enable service-id 1000 customer "1"
+/configure service ies "mgmt" interface "mgmt" admin-state enable
+/configure service ies "mgmt" interface "mgmt" sap 1/1/c1/1:1000
+/configure service ies "mgmt" interface "mgmt" ipv4 primary address 10.100.0.1 prefix-length 24

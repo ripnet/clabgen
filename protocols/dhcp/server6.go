@@ -49,7 +49,7 @@ type ServerConfig6 struct {
 	DUID        string  `json:"duid,omitempty" jsonschema_description:"Server DUID in hex (0x…). Default: a DUID-LL from the device's MAC"`
 
 	RouterAdvertisements bool   `json:"router_advertisements,omitempty" jsonschema_description:"Send router advertisements on the server's link (M and O flags, the pools' links on-link): clients that take their default route only from them (SR OS zero touch provisioning) need them" jsonschema_extras:"x-group=Router advertisements"`
-	RouterLifetime       uint16 `json:"router_lifetime,omitempty" jsonschema:"description=Router lifetime in seconds advertised (0: not a default router)" jsonschema_extras:"x-group=Router advertisements,x-show-if=router_advertisements=true"`
+	RouterLifetime       uint16 `json:"router_lifetime,omitempty" jsonschema:"maximum=9000,description=Router lifetime in seconds advertised (0: not a default router)" jsonschema_extras:"x-group=Router advertisements,x-show-if=router_advertisements=true"`
 }
 
 type pool6 struct {
@@ -159,6 +159,9 @@ func (c *ServerConfig6) Validate() error {
 		if b, err := parseValue(c.DUID); err != nil || !strings.HasPrefix(strings.ToLower(c.DUID), "0x") || len(b) < 2 {
 			return fmt.Errorf("duid %q: want hex bytes as 0x…", c.DUID)
 		}
+	}
+	if c.RouterLifetime > 9000 {
+		return errors.New("router_lifetime: at most 9000 seconds")
 	}
 	_, err := parsePools6(c)
 	return err

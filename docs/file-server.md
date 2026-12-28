@@ -82,7 +82,8 @@ protocols:
                 }
             }
             bof {
-                primary-config "cf3:/ztp.cfg"
+                primary-image cf3:/timos/
+                primary-config cf3:/ztp.cfg
             }
         - path: /configs/{client_id}.cfg
           template: true
@@ -95,6 +96,10 @@ protocols:
 Here one template (`router.cfg` in the topology folder, with `{name}` and
 `{system_ip}` in it) makes each router's config, and the provisioning file
 carries each config's checksum, so the router checks what it downloaded.
+
+The [zero touch provisioning example](examples/provisioning.md) runs this
+end to end: a router with no config provisions itself in-band through a
+relay.
 
 What an SR OS router does, as seen from clabgen:
 
@@ -115,6 +120,15 @@ What an SR OS router does, as seen from clabgen:
   over HTTP, HTTPS or FTP, each from its primary URL, then the secondary,
   then the tertiary. The file server's client table shows which router
   fetched what, by serial number.
+- **The `bof` block** replaces the router's whole BOF: name the image as
+  well as the config. Its values are written to the BOF as they are, so
+  no quotes around them.
+- **The config** loads at boot whole or not at all: one line the router
+  refuses (a plaintext password it finds too simple, say) and it boots its
+  default config instead, with nothing to show for it but a line in
+  `cf3:/bootlog.txt`.
+- **SR-SIM**: an SR-SIM (26.10) in ZTP gets its lease in-band but its
+  download never leaves the router. A vSIM goes all the way through.
 
 ## Files
 
@@ -193,10 +207,11 @@ applies in place.
   with the result: a router's progress through its provisioning.
 - **Files**: what's served, from where, its size, SHA-256 and MD5 (click to
   copy one into a provisioning file) and its faults. A template's content
-  is each client's own, so it has no checksum here.
+  is each client's own, so it has no size or checksum here.
 - **Transfers**: the last 200 requests, newest first: protocol, path,
   result and reply code, bytes sent of the file's size, time taken and the
-  fault applied.
+  fault applied. An HTTP HEAD (SR OS asks for each file's size before it
+  fetches it) shows as such, and doesn't count as a file sent.
 
 Events: `transfer` (a file sent) and `transfer-failed` (with why), each
 naming the client and its ID.

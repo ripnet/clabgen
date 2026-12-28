@@ -54,6 +54,11 @@ func (s *server6) rxRS(f *pkt.Frame) bool {
 
 // sendRA sends an advertisement to dst (at mac; zero: dst's multicast MAC).
 func (s *server6) sendRA(dst netip.Addr, mac pkt.MAC) {
+	select {
+	case <-s.stop:
+		return
+	default:
+	}
 	s.mu.Lock()
 	if !s.cfg.RouterAdvertisements {
 		s.mu.Unlock()

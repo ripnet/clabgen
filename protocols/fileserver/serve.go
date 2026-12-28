@@ -116,7 +116,8 @@ func (s *server) resolve(cfg *Config, c client, req string, depth int) (*item, e
 	req = cleanPath(req)
 	vars := cfg.vars(c)
 	for _, f := range cfg.Files {
-		if cleanPath(s.render(cfg, c, vars, f.Path, depth)) != req {
+		fp, ok := s.renderPath(cfg, c, vars, f.Path, depth)
+		if !ok || cleanPath(fp) != req {
 			continue
 		}
 		it := &item{path: req, faults: cfg.Faults}
@@ -127,7 +128,11 @@ func (s *server) resolve(cfg *Config, c client, req string, depth int) (*item, e
 		case f.Content != "":
 			it.data = []byte(f.Content)
 		case f.Source != "":
-			it.file = s.render(cfg, c, vars, f.Source, depth)
+			src, ok := s.renderPath(cfg, c, vars, f.Source, depth)
+			if !ok {
+				return nil, errNotFound
+			}
+			it.file = src
 		default:
 			p, ok := inDir(cfg.Dir, req)
 			if !ok {
@@ -185,10 +190,23 @@ func inDir(dir, req string) (string, bool) {
 		return "", false
 	}
 	p := filepath.Join(dir, filepath.FromSlash(cleanPath(req)))
-	if p != filepath.Clean(dir) && !strings.HasPrefix(p, filepath.Clean(dir)+string(filepath.Separator)) {
+	root := strings.TrimSuffix(filepath.Clean(dir), string(filepath.Separator)) + string(filepath.Separator)
+	if p != filepath.Clean(dir) && !strings.HasPrefix(p, root) {
 		return "", false
 	}
 	return p, true
+}
+
+// renderPath is render for a path or a file name: false when a value put
+// into it could leave its folder (a client ID or host name from a lease is
+// the client's to choose).
+func (s *server) renderPath(cfg *Config, c client, vars map[string]string, text string, depth int) (string, bool) {
+	for _, m := range placeholder.FindAllStringSubmatch(text, -1) {
+		if v, ok := vars[m[1]]; ok && (v == "" || strings.ContainsAny(v, "/\\\x00") || strings.Contains(v, "..")) {
+			return "", false
+		}
+	}
+	return s.render(cfg, c, vars, text, depth), true
 }
 
 // render fills in text's placeholders for c.
@@ -426,7 +444,9 @@ func (s *server) files(cfg Config) []FileStatus {
 		switch {
 		case f.Template || perClient:
 			// Its content is the client's.
+			fs.Sized = f.Content != "" && !f.Template
 		case f.Content != "":
+			fs.Sized = true
 			fs.SHA256, _ = s.digest(&item{data: []byte(f.Content)}, "sha256")
 			fs.MD5, _ = s.digest(&item{data: []byte(f.Content)}, "md5")
 		default:
@@ -437,7 +457,7 @@ func (s *server) files(cfg Config) []FileStatus {
 			if fi, err := os.Stat(name); err != nil {
 				fs.Error = "not found"
 			} else {
-				fs.Size = fi.Size()
+				fs.Size, fs.Sized = fi.Size(), true
 				fs.SHA256, fs.MD5, _ = s.fileDigests(name)
 			}
 		}

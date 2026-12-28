@@ -172,8 +172,9 @@ type Transfer struct {
 	Client     string    `json:"client"`
 	ClientID   string    `json:"client_id,omitempty"`
 	Path       string    `json:"path"`
-	Result     string    `json:"result"` // ok, or what went wrong
-	Code       int       `json:"code"`   // HTTP status or FTP reply code
+	Method     string    `json:"method,omitempty"` // HEAD: the size asked for, nothing sent
+	Result     string    `json:"result"`           // ok, or what went wrong
+	Code       int       `json:"code"`             // HTTP status or FTP reply code
 	Bytes      int64     `json:"bytes"`
 	Size       int64     `json:"size"`
 	DurationMS float64   `json:"duration_ms"`
@@ -306,13 +307,20 @@ func (s *server) record(t Transfer) {
 		s.transfers = s.transfers[len(s.transfers)-maxTransfers:]
 	}
 	s.counters[t.Protocol+"_requests"]++
-	if t.Result == "ok" {
+	head := t.Method == "HEAD" && t.Result == "ok"
+	switch {
+	case head:
+		s.counters["head"]++
+	case t.Result == "ok":
 		s.counters["sent"]++
 		s.counters["bytes_sent"] += uint64(t.Bytes)
-	} else {
+	default:
 		s.counters["failed"]++
 	}
 	s.mu.Unlock()
+	if head {
+		return
+	}
 	who := t.Client
 	if t.ClientID != "" {
 		who = t.ClientID + " (" + t.Client + ")"
@@ -358,6 +366,7 @@ type FileStatus struct {
 	Path     string `json:"path"`
 	Source   string `json:"source"` // inline, the container file, or dir
 	Size     int64  `json:"size"`
+	Sized    bool   `json:"sized"` // false: the size is each client's (a template, a per-client source)
 	SHA256   string `json:"sha256,omitempty"`
 	MD5      string `json:"md5,omitempty"`
 	Template bool   `json:"template,omitempty"`
@@ -421,9 +430,11 @@ func (s *server) status(full bool) Status {
 			c.ClientID = t.ClientID
 		}
 		c.Requests++
-		if t.Result == "ok" {
+		switch {
+		case t.Method == "HEAD" && t.Result == "ok":
+		case t.Result == "ok":
 			c.Sent++
-		} else {
+		default:
 			c.Failed++
 		}
 		c.Bytes += t.Bytes
